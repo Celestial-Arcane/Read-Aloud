@@ -7,7 +7,7 @@
 (function () {
   "use strict";
   var ID = "readaloud-read-from-here";
-  var INJECT_FILES = ["/shared/store.js", "/shared/text.js", "/shared/tts-engine.js", "/content/read-page.js"];
+  var INJECT_FILES = ["/shared/store.js", "/shared/text.js", "/shared/tts-engine.js", "/shared/piper-bridge.js", "/content/read-page.js"];
 
   function addMenu() {
     chrome.contextMenus.removeAll(function () {
@@ -36,6 +36,66 @@
 
   chrome.contextMenus.onClicked.addListener(function (info, tab) {
     if (info.menuItemId === ID) readFromHere(tab, info);
+  });
+
+  /* ---- Piper for "Read from here" (prototype): content script -> this router -> offscreen host -> events back ---- */
+  var HOST_PATH = "piper/host.html", creating = null, router = null;
+  try { importScripts("/shared/piper-bridge.js", "/shared/piper-router.js"); } catch (e) {}
+  function hostUrl() { return chrome.runtime.getURL(HOST_PATH); }
+  // Chromium: offscreen document. Firefox (event page, has a DOM, no offscreen API): the host is a same-extension iframe inside the background page.
+  var FF_LOCAL = typeof document !== "undefined" && !!document.documentElement && !(chrome.offscreen && chrome.offscreen.createDocument);
+  var hostFrame = null;
+  function hostAvailable() { return !!(self.RAPiperRouter && self.RAPiperBridge && ((chrome.offscreen && chrome.runtime.getContexts) || FF_LOCAL)); }
+  function sendEv(s, ev) {
+    var opt = s.documentId ? { documentId: s.documentId } : { frameId: s.frameId };
+    try { var p = chrome.tabs.sendMessage(s.tabId, ev, opt); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+  }
+  function ensureHostLocal() {
+    if (hostFrame && hostFrame.isConnected) return Promise.resolve(false);
+    return new Promise(function (res) {
+      var f = document.createElement("iframe"); f.src = HOST_PATH; f.style.display = "none"; f.title = "ReadAloud Piper host";
+      f.addEventListener("load", function () { res(true); }); hostFrame = f; document.documentElement.appendChild(f);
+    });
+  }
+  function ensureHost() {
+    if (FF_LOCAL) return ensureHostLocal();
+    return chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [hostUrl()] }).then(function (c) {
+      if (c.length) return false;
+      if (!creating) creating = chrome.offscreen.createDocument({ url: HOST_PATH, reasons: ["AUDIO_PLAYBACK"], justification: "Play the Piper speech for the page being read aloud" }).then(function () { creating = null; }, function (e) { creating = null; throw e; });
+      return creating.then(function () { return true; });
+    });
+  }
+  function postHost(sender, msg, tries) {
+    return chrome.runtime.sendMessage({ ra: "piper-host", sender: sender, msg: msg }).catch(function (e) {
+      if ((tries || 0) < 15 && /Receiving end does not exist|Could not establish connection/i.test(String(e && e.message))) return new Promise(function (r) { setTimeout(r, 200); }).then(function () { return postHost(sender, msg, (tries || 0) + 1); });
+      throw e;
+    });
+  }
+  var ready = Promise.resolve();
+  if (hostAvailable()) {
+    router = self.RAPiperRouter.create({
+      bridge: self.RAPiperBridge, runtimeId: chrome.runtime.id, hostUrl: hostUrl(), sendEv: sendEv, ensureHost: ensureHost, postHost: postHost,
+      validate: function (s, sid) { var opt = s.documentId ? { documentId: s.documentId } : { frameId: s.frameId }; return chrome.tabs.sendMessage(s.tabId, { ra: "piper-ping", sid: sid }, opt).then(function (r) { return !!(r && r.ok && r.sid === sid); }, function () { return false; }); },
+      tabClosed: function (tabId) { try { var p = chrome.runtime.sendMessage({ ra: "piper-host", op: "tabClosed", tabId: tabId }); if (p && p.catch) p.catch(function () {}); } catch (e) {} },
+      save: function (sess) { if (chrome.storage && chrome.storage.session) { var o = {}; Object.keys(sess).forEach(function (k) { o[k] = { sid: sess[k].sid, sender: sess[k].sender }; }); chrome.storage.session.set({ raPiperSessions: o }); } }
+    });
+    // The worker can be stopped and restarted; sessions live in session storage (memory only, cleared when the browser closes).
+    if (chrome.storage && chrome.storage.session) ready = chrome.storage.session.get("raPiperSessions").then(function (r) { return router.restore(r && r.raPiperSessions); }, function () {});
+    chrome.runtime.onConnect.addListener(function (port) {
+      if (!port || port.name !== "piper-host" || !port.sender || port.sender.id !== chrome.runtime.id || port.sender.tab || String(port.sender.url || "").indexOf(hostUrl()) !== 0) { try { port.disconnect(); } catch (e) {} return; }
+      port.onDisconnect.addListener(function () { if (FF_LOCAL) { if (!(hostFrame && hostFrame.isConnected)) ready.then(function () { router.hostGone(); }); return; } ready.then(function () { chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [hostUrl()] }).then(function (c) { if (!c.length) router.hostGone(); }); }); });
+    });
+    if (chrome.tabs && chrome.tabs.onRemoved) chrome.tabs.onRemoved.addListener(function (id) { ready.then(function () { router.endTab(id); }); });
+    if (chrome.tabs && chrome.tabs.onUpdated) chrome.tabs.onUpdated.addListener(function (id, info) { if (info && info.status === "loading") ready.then(function () { router.endTab(id); }); });
+  }
+  // Firefox may stop an idle event page. That ends the iframe, worker and any playing speech, so the owner is told with an error (best effort, runs under the browser's suspend time limit); nothing is replayed.
+  if (FF_LOCAL && chrome.runtime.onSuspend) chrome.runtime.onSuspend.addListener(function () { try { if (router) router.hostGone(); } catch (e) {} });
+  chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+    if (!msg || !sender || sender.id !== chrome.runtime.id) return;
+    if (msg.ra === "piper-probe") { if (sender.tab) sendResponse({ ok: !!router, host: !!router, kind: FF_LOCAL ? "event-page-iframe" : "offscreen" }); return; } // lets the page know whether a host exists in this browser
+    if (!router) return;
+    if (msg.ra === "piper") ready.then(function () { router.onPage(msg, sender); });
+    else if (msg.ra === "piper-host-ev") ready.then(function () { router.onHostEvent(msg, sender); });
   });
   self.__raReadFromHere = readFromHere; // entry point for the automated tests
 })();

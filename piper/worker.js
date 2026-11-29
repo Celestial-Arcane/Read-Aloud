@@ -2449,10 +2449,13 @@
 
   // v2/went.js
   var base = self.location.href.replace(/[^/]*$/, "");
-  var HF = "https://huggingface.co/rhasspy/piper-voices/resolve/main/";
+  var HF = "https://huggingface.co/rhasspy/piper-voices/resolve/5ec43b186ef915a195d3ddbcfd9916e76c503c3f/"; /* pinned Hugging Face commit; every file is also checked against a sha256 below */
   var VOICES = {
-    "en_GB-alba-medium": { path: "en/en_GB/alba/medium/en_GB-alba-medium", size: 63221984, jsonSize: 6295 },
-    "fr_FR-siwis-medium": { path: "fr/fr_FR/siwis/medium/fr_FR-siwis-medium", size: 63221984, jsonSize: 6369 }
+    "en_GB-alba-medium": { path: "en/en_GB/alba/medium/en_GB-alba-medium", size: 63221984, jsonSize: 6295, sha: "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7", jsonSha: "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b" },
+    "en_US-lessac-high": { path: "en/en_US/lessac/high/en_US-lessac-high", size: 113895201, jsonSize: 4883, sha: "4cabf7c3a638017137f34a1516522032d4fe3f38228a843cc9b764ddcbcd9e09", jsonSha: "db42b97d9859f257bc1561b8ed980e7fb2398402050a74ddd6cbec931a92412f" },
+    "en_US-ryan-high": { path: "en/en_US/ryan/high/en_US-ryan-high", size: 120786792, jsonSize: 4166, sha: "b3990d7606e183ec8dbfba70a4607074f162de1a0c412e0180d1ff60bb154eca", jsonSha: "c6d3b98f08315cb4bebf0d49d50fc4ff491b503c64b940cd3d5ca28543b48011" },
+    "en_US-ljspeech-high": { path: "en/en_US/ljspeech/high/en_US-ljspeech-high", size: 114199011, jsonSize: 4970, sha: "5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a", jsonSha: "7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14" },
+    "fr_FR-siwis-medium": { path: "fr/fr_FR/siwis/medium/fr_FR-siwis-medium", size: 63221984, jsonSize: 6369, sha: "b1d946fd68d0347155fa59bce0a018924abbef3c1561181db45ca463d83963ef", jsonSha: "3b3efdbcdcae930c40d8255527170ec5c87bf05e510b67f53d75fd028df40f43" }
   };
   var sessions = {};
   function voiceInfo(id) {
@@ -2516,12 +2519,28 @@
       });
     });
   }
-  function ensureFile(dir, name, url, size, voiceId) {
+  function sha256hex(bytes) {
+    return crypto.subtle.digest("SHA-256", bytes).then(function(d) {
+      return Array.prototype.map.call(new Uint8Array(d), function(b) {
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+    });
+  }
+  /* A stored file is used only when its size AND sha256 match the pinned values; otherwise it is downloaded again (only reached after the user's Download now), and a download that does not match is never saved. */
+  function ensureFile(dir, name, url, size, voiceId, sha) {
     return readStored(dir, name, size).then(function(b) {
-      if (b) return new Uint8Array(b);
+      if (!b) return null;
+      return sha256hex(b).then(function(h) {
+        return h === sha ? new Uint8Array(b) : null;
+      });
+    }).then(function(have) {
+      if (have) return have;
       return download(url, size, voiceId).then(function(bytes) {
-        return writeStored(dir, name, bytes).then(function() {
-          return bytes;
+        return sha256hex(bytes).then(function(h) {
+          if (h !== sha) throw new Error("the downloaded file does not match the expected checksum, so nothing was saved");
+          return writeStored(dir, name, bytes).then(function() {
+            return bytes;
+          });
         });
       });
     });
@@ -2530,9 +2549,9 @@
     if (sessions[id]) return sessions[id];
     var v = voiceInfo(id), file = id + ".onnx", jfile = id + ".onnx.json";
     sessions[id] = opfsDir().then(function(dir) {
-      return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id).then(function(jb) {
+      return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id, v.jsonSha).then(function(jb) {
         var cfg = JSON.parse(new TextDecoder().decode(jb));
-        return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id).then(function(mb) {
+        return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id, v.sha).then(function(mb) {
           j.wasm.wasmPaths = base;
           j.wasm.numThreads = 1;
           j.wasm.proxy = false;

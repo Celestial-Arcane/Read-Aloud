@@ -555,16 +555,16 @@ function updateRecommendation(voices) {
   let box = document.getElementById("voice-reco");
   if (!box) {
     box = document.createElement("div"); box.id = "voice-reco"; box.className = "hint"; box.setAttribute("role", "status"); box.hidden = true; box.style.cssText = "flex-wrap:wrap;gap:.4rem .6rem;align-items:center;margin:.4rem 0";
-    voiceNotice.parentNode.insertBefore(box, voiceNotice.nextSibling);
+    const ctl = document.getElementById("controls"); (ctl && ctl.parentNode ? ctl.parentNode.insertBefore(box, ctl.nextSibling) : voiceNotice.parentNode.insertBefore(box, voiceNotice.nextSibling)); /* in page flow under the sticky player, so the offer never grows the sticky area */
   }
   const rec = window.RATTS.recommendVoice(voices, savedVoiceURI, voiceLang, isEdgeBrowser());
-  ++recoTok; box.innerHTML = "";
-  if (!rec.voice || recoDismissed) { box.hidden = true; box.style.display = "none"; return; }
+  ++recoTok;
+  if (!rec.voice || recoDismissed) { box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none"; return; }
   const t = document.createElement("span"); t.style.flex = "1 1 100%";
-  t.textContent = "Optional: " + rec.voice.name + " runs on your device, but it needs a download of about 63 MB before it can speak. Nothing downloads until you press Download now." + (voiceChoice().voice ? " Your current voice keeps working meanwhile." : "") + " ";
+  t.textContent = "Optional: " + rec.voice.name + (rec.accentMapped ? " (British English accent, smaller download; US English Piper voices are in the voice list)" : "") + " runs on your device, but it needs a download of about " + (rec.voice.sizeMB || 63) + " MB before it can speak. Nothing downloads until you press Download now." + (voiceChoice().voice ? " Your current voice keeps working meanwhile." : "") + " ";
   const use = document.createElement("button"); use.type = "button"; use.textContent = "Choose " + rec.voice.name;
   const no = document.createElement("button"); no.type = "button"; no.textContent = "Not now";
-  use.onclick = () => { const i = voices.indexOf(rec.voice); if (i >= 0) { voiceSelect.value = String(i); voiceSelect.dispatchEvent(new Event("change")); } box.hidden = true; box.style.display = "none"; };
+  use.onclick = () => { const cur = window.speechSynthesis ? window.speechSynthesis.getVoices() : voices; const i = cur.findIndex((v) => v.voiceURI === rec.voice.voiceURI); if (i >= 0) { voiceSelect.value = String(i); voiceSelect.dispatchEvent(new Event("change")); } box.hidden = true; box.style.display = "none"; };
   no.onclick = () => { recoDismissed = true; box.hidden = true; box.style.display = "none"; };
   // Already downloaded (verified sizes in this extension's storage): Piper becomes the default voice.
   // Never saved as a manual choice, never fetches; if it is missing, the offer below is shown instead.
@@ -572,13 +572,18 @@ function updateRecommendation(voices) {
   const stored = synth && typeof synth.piperStored === "function" ? synth.piperStored(rec.voice) : Promise.resolve(false);
   stored.then((ok) => {
     if (tok !== recoTok) return;
+    /* The old offer stays on screen until this check finishes, then is swapped in one step (no blank flicker on voice-list refreshes). */
     if (ok && !savedVoiceURI && !voiceTouched && voiceSelect.value === startVal && voices.indexOf(rec.voice) >= 0) {
+      box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none";
       autoSelecting = true; autoVoiceURI = rec.voice.voiceURI;
       try { voiceSelect.value = String(voices.indexOf(rec.voice)); engine.setVoice(rec.voice); voiceSelect.dispatchEvent(new Event("change")); } finally { autoSelecting = false; }
       updateVoiceNotice(voiceChoice());
     } else if (!ok && !savedVoiceURI) {
-      box.appendChild(t); box.appendChild(use); box.appendChild(no); box.hidden = false; box.style.display = "flex";
-    }
+      const key = rec.voice.name + "|" + (rec.accentMapped ? 1 : 0) + "|" + voices.length;
+      /* Same offer already on screen: keep its buttons (a refresh must not swap the node under a click). */
+      if (!(box.dataset.recoKey === key && !box.hidden && box.childNodes.length === 3)) { box.replaceChildren(t, use, no); box.dataset.recoKey = key; }
+      box.hidden = false; box.style.display = "flex";
+    } else { box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none"; }
   });
 }
 

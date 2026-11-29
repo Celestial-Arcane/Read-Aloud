@@ -2,7 +2,7 @@
 (function () {
   "use strict";
 
-  var INJECT_FILES = ["/shared/store.js", "/shared/text.js", "/shared/tts-engine.js", "/content/read-page.js"];
+  var INJECT_FILES = ["/shared/store.js", "/shared/text.js", "/shared/tts-engine.js", "/shared/piper-bridge.js", "/content/read-page.js"];
 
   var statusEl = document.getElementById("status");
   var rateInput = document.getElementById("rate");
@@ -126,7 +126,7 @@
             ? "Only online English (United States) voices are available, and none is chosen yet, so the page was not read. Open the PDF/text reader and choose a voice there first."
             : "No English (United States) voice is available, so the page was not read. Open the PDF/text reader, choose a voice there, or add an English voice in your system speech settings.", true);
         } else if (resp.reason === "voice-unavailable") {
-          setStatus("The voice you chose is not available right now (an online voice needs a connection). Reconnect, or choose another voice in the reader.", true);
+          setStatus((resp.piper ? "Your chosen voice is a Piper voice, which web pages can't use yet." : "Your chosen voice isn't available right now.") + " Nothing was read and no other voice was used. You can choose another voice in the reader.", true);
         } else if (resp.reason === "no-selection") {
           setStatus("Select some text on the page first.", true);
         } else if (resp.reason === "no-text") {

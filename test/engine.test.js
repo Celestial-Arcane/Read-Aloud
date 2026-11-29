@@ -226,3 +226,22 @@ test("re-applying the same voice, rate or pitch while speaking does not repeat t
   engine.setRate(1.5);
   assert.equal(synth.spoken.length, 3, "a real rate change still applies");
 });
+
+test("clause-split parts of a long sentence all map to it; start index and later sentences stay aligned", async () => {
+  globalThis.speechSynthesis = makeMockSynth();
+  const engine = RATTS.createEngine({ rate: 1 });
+  const long = "First clause of this long sentence goes on for a while, then a second clause follows with more words and more words and still more words; " +
+    "a third clause keeps going with even more words and some more besides, so that the total is well over the cap, and a fourth one ends it here, finally done.";
+  const seen = [];
+  engine.on("progress", (st) => seen.push(st.sentenceIndex));
+  let ended = false; engine.on("end", () => { ended = true; });
+  engine.load(["Before.", long, "After."], 0);
+  engine.play();
+  await new Promise((r) => { const t = setInterval(() => { if (ended) { clearInterval(t); r(); } }, 5); });
+  const spoken = globalThis.speechSynthesis.spoken;
+  assert.ok(spoken.length >= 4, "Before + >=2 parts + After, got " + spoken.length);
+  assert.equal(spoken.slice(1, -1).join(" ").replace(/\s+/g, " "), long);
+  assert.ok(spoken.every((t) => t.length <= 260));
+  const uniq = seen.filter((v, i) => i === 0 || v !== seen[i - 1]);
+  assert.ok(uniq.includes(1) && uniq[uniq.length - 1] === 2 && uniq.every((v, i) => i === 0 || v > uniq[i - 1]), "sentence indexes in order, long-sentence parts report index 1: " + uniq);
+});
