@@ -26,7 +26,7 @@ function extId() { const m = JSON.parse(fs.readFileSync(path.join(EXT, "manifest
     await pg.evaluate(() => window.scrollTo(0, 1500));
     const top = await pg.$eval("#controls", (e) => Math.round(e.getBoundingClientRect().top));
     const h = await pg.$eval("#controls", (e) => Math.round(e.getBoundingClientRect().height));
-    chk(top <= 1 && top >= -1, `${scheme} ${w}: controls stay at top after scrolling (top=${top}, height=${h})`);
+    chk(top <= 16 && top >= -1, `${scheme} ${w}: controls stay pinned after scrolling (top=${top}, sticky-card offset <=16, height=${h})`);
     if (w <= 520) {
       const vis = () => pg.$eval("#settings-row", (e) => getComputedStyle(e).display !== "none");
       chk(!(await vis()), `${scheme} ${w}: settings hidden by default`);

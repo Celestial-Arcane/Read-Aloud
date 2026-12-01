@@ -29,7 +29,7 @@ const sleep=t=>new Promise(r=>setTimeout(r,t));
   await (await p.$("#file-input")).uploadFile(FX+"degraded-8page.pdf"); await p.waitForFunction(()=>!document.getElementById("cancel-ocr").hidden,{timeout:20000});
   await p.click("#cancel-ocr").catch(()=>{}); await p.click("#cancel-ocr").catch(()=>{}); await sleep(800); s=await st();
   ck(s.prog==="Text recognition cancelled."&&s.sent===0,w+" double cancel: "+s.prog);
-  await p.click("#play").catch(()=>{}); await sleep(300); s=await st(); ck(s.sent===0,w+" play after cancel does nothing, sentences="+s.sent);
+  await p.click("#play-toggle").catch(()=>{}); await sleep(300); s=await st(); ck(s.sent===0,w+" play after cancel does nothing, sentences="+s.sent);
   await p.screenshot({path:"/tmp/cancel-"+w+".png"});
  }
  ck(errs.length===0,"page errors: "+JSON.stringify(errs).slice(0,200));

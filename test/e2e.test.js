@@ -180,7 +180,7 @@ test("e2e: extension loads, reader reads a PDF, content script reads a page", as
     await reader.waitForFunction(
       () => /No readable text found/.test(document.getElementById("progress").textContent),
       { timeout: 15000 });
-    await reader.evaluate(() => document.getElementById("play").click());
+    await reader.evaluate(() => document.getElementById("play-toggle").click());
     await new Promise((r) => setTimeout(r, 400));
     const afterFailedLoadPlay = await reader.evaluate(() => document.getElementById("progress").textContent);
     assert.ok(/No readable text found/.test(afterFailedLoadPlay),
@@ -290,16 +290,16 @@ test("e2e: extension loads, reader reads a PDF, content script reads a page", as
     // Play behavior depends on whether this machine has speech voices.
     // Desktop Firefox/Brave ship OS voices; this headless Linux has none,
     // which must surface as a graceful "Speech error" message, not a hang.
-    await reader.click("#play");
+    await reader.click("#play-toggle");
     await new Promise((r) => setTimeout(r, 1500));
     const playState = await reader.evaluate(() => document.getElementById("progress").textContent);
     if (voiceCount > 0) {
       assert.ok(/speaking|paused/i.test(playState), "reader is playing, progress says: " + playState);
-      await reader.click("#pause");
+      await reader.click("#play-toggle");
       await new Promise((r) => setTimeout(r, 400));
       const pauseState = await reader.evaluate(() => document.getElementById("progress").textContent);
       assert.match(pauseState, /paused/i);
-      await reader.click("#resume");
+      await reader.click("#play-toggle");
       await new Promise((r) => setTimeout(r, 500));
       const resumeState = await reader.evaluate(() => document.getElementById("progress").textContent);
       assert.match(resumeState, /speaking/i, "resumed playback, progress says: " + resumeState);
@@ -307,7 +307,7 @@ test("e2e: extension loads, reader reads a PDF, content script reads a page", as
     } else {
       assert.match(playState, /speech error/i,
         "no voices on this system: reader must surface the error, got: " + playState);
-      const st = await reader.evaluate(() => document.querySelector("#play").textContent);
+      const st = await reader.evaluate(() => document.querySelector("#play-toggle").textContent);
       assert.ok(st.length > 0, "controls still usable after the error");
     }
     await reader.screenshot({ path: "/tmp/e2e-reader-controls.png" });
@@ -338,11 +338,11 @@ test("e2e: extension loads, reader reads a PDF, content script reads a page", as
     // Floating control bar must appear in the article page.
     await article.waitForSelector("#readaloud-control-bar", { timeout: 5000 });
     const barText = await article.evaluate(() =>
-      document.getElementById("readaloud-progress").textContent);
+      document.getElementById("readaloud-control-bar").shadowRoot.getElementById("readaloud-progress").textContent);
     assert.match(barText, /1 \/ \d+/, "control bar shows progress, got: " + barText);
     const barA11y = await article.evaluate(() => ({
       role: document.getElementById("readaloud-control-bar").getAttribute("role"),
-      live: document.getElementById("readaloud-progress").getAttribute("aria-live")
+      live: document.getElementById("readaloud-control-bar").shadowRoot.getElementById("readaloud-progress").getAttribute("aria-live")
     }));
     assert.equal(barA11y.role, "toolbar", "control bar has toolbar role");
     assert.equal(barA11y.live, "polite", "control bar progress is aria-live");

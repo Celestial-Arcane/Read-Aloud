@@ -29,9 +29,13 @@ function extId(dir) {
       window.__spoken = []; window.__getCalls = 0;
       const ss = { onvoiceschanged: null, speaking: false, paused: false,
         getVoices() { window.__getCalls++; return window.__list; },
-        speak(u) { window.__spoken.push({ text: u.text, voice: u.voice && u.voice.name });
+        speak(u) { window.__spoken.push({ text: u.text, voice: u.voice && u.voice.name }); window.__cur = u;
           setTimeout(() => { if (u.voice && !u.voice.localService && !navigator.onLine) u.onerror && u.onerror({ error: "network" }); }, 20); },
-        cancel() {}, pause() { this.paused = true; }, resume() { this.paused = false; }, addEventListener() {}, removeEventListener() {} };
+        // A real browser re-fires a network error when a paused ONLINE utterance is
+        // resumed while still offline; model that or resume() silently "succeeds".
+        cancel() {}, pause() { this.paused = true; }, resume() { this.paused = false; const u = window.__cur;
+          if (u && u.voice && !u.voice.localService && !navigator.onLine) setTimeout(() => u.onerror && u.onerror({ error: "network" }), 20); },
+        addEventListener() {}, removeEventListener() {} };
       Object.defineProperty(window, "speechSynthesis", { value: ss, configurable: true });
       window.SpeechSynthesisUtterance = function (t) { this.text = t; this.voice = null; this.rate = 1; this.pitch = 1; };
     });
@@ -51,7 +55,7 @@ function extId(dir) {
     await page.waitForFunction(() => /Loaded/.test(document.getElementById("progress").textContent), { timeout: 30000 });
     await page.evaluate(() => { const s = document.getElementById("voice"); const i = [...s.options].findIndex((x) => /Jen/.test(x.textContent)); s.value = s.options[i].value; s.dispatchEvent(new Event("change", { bubbles: true })); });
     check("online voice chosen manually shows provider disclosure", /sent to your browser's or system's voice provider/.test(await note()), await note());
-    await page.click("#play"); await sleep(500);
+    await page.click("#play-toggle"); await sleep(500);
     const spoken0 = await page.evaluate(() => window.__spoken.slice());
     check("reading starts with the chosen online voice", spoken0.length >= 1 && spoken0[0].voice === "Jen", JSON.stringify(spoken0.slice(0, 2)));
     // connection lost
@@ -68,7 +72,7 @@ function extId(dir) {
     o = await opts();
     check("online voices missing -> list refreshed, chosen voice NOT silently replaced", o.length >= 1 && /unavailable/.test(await sel()) && !/Zed|Dan/.test(await sel()), JSON.stringify(o) + " sel=" + await sel());
     const spokenBefore = (await page.evaluate(() => window.__spoken.length));
-    await page.click("#play"); await sleep(400);
+    await page.click("#play-toggle"); await sleep(400);
     check("Play is blocked with an explanation, no other voice used", /unavailable/.test(await prog()) && (await page.evaluate(() => window.__spoken.length)) === spokenBefore, await prog());
     // reconnect
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
@@ -86,7 +90,7 @@ function extId(dir) {
     await page.evaluate(() => { document.getElementById("language").value = "en-US"; });
     await cdp.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await page.evaluate(() => { window.dispatchEvent(new Event("online")); }); // keep UI in "online" note state, then fail the utterance
-    await page.click("#play"); await sleep(800);
+    await page.click("#play-toggle"); await sleep(800);
     const pe = await prog(); const ne = await note();
     check("utterance network error on an online voice gives the connection explanation", /online voice stopped/.test(ne) || /Speech error/.test(pe), ne + " || " + pe);
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });

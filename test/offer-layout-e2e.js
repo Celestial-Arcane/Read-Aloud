@@ -24,7 +24,7 @@ function extId() { const m = JSON.parse(fs.readFileSync(path.join(EXT, "manifest
     chk(m.sw <= m.vw && m.rw <= m.vw, `${w}px no horizontal overflow with the offer`);
     await pg.screenshot({ path: path.join(OUT, `offer-${w}-top.png`) });
     await pg.evaluate(() => window.scrollTo(0, 1500)); const top = await pg.$eval("#controls", (e) => Math.round(e.getBoundingClientRect().top));
-    chk(top >= -1 && top <= 1, `${w}px player stays sticky at the top after scrolling (top=${top})`);
+    const off = w <= 480 ? 8 : 12; chk(Math.abs(top - off) <= 1, `${w}px player stays sticky at the design offset (top: var(--space-3) = ${off}px) after scrolling (top=${top})`);
     await pg.screenshot({ path: path.join(OUT, `offer-${w}-scrolled.png`) });
     await pg.evaluate(() => window.scrollTo(0, 0));
     const buttons = await pg.$$eval("#voice-reco button", (b) => b.map((x) => x.textContent)); chk(buttons.length === 2 && /^Choose /.test(buttons[0]) && buttons[1] === "Not now", `${w}px offer buttons: ${JSON.stringify(buttons)}`);

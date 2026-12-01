@@ -63,7 +63,7 @@ function extId(dir) { const m = JSON.parse(fs.readFileSync(path.join(dir, "manif
   await page.close();
   { page = await fresh(); p = await pointOf(page, 1, "pier", 2); await page.mouse.click(p.x, p.y, { button: "right" }); await new Promise((r) => setTimeout(r, 700));
   const bg = await page.evaluate(() => { const r = document.querySelector("#text-view .sentence .rest"), k = document.querySelector("#text-view .sentence .skipped"); const c = (e) => getComputedStyle(e).backgroundColor, cp = (e) => getComputedStyle(e.parentElement).backgroundColor; return r && k ? { restSpan: c(r), skippedSpan: c(k), sentence: cp(r) } : null; });
-  chk(bg && bg.restSpan === "rgb(255, 233, 168)" && bg.sentence === "rgba(0, 0, 0, 0)" && bg.skippedSpan === "rgba(0, 0, 0, 0)", "yellow background covers only the text from the clicked word: " + JSON.stringify(bg));
+  chk(bg && bg.restSpan === "rgb(212, 236, 236)" && bg.sentence === "rgba(0, 0, 0, 0)" && bg.skippedSpan === "rgba(0, 0, 0, 0)", "mark background (token --mark-bg) covers only the text from the clicked word: " + JSON.stringify(bg));
   if (process.env.SHOT_MID) await page.screenshot({ path: process.env.SHOT_MID, clip: { x: 0, y: 0, width: 1000, height: 560 } }); await page.close(); }
   console.log(fail ? "READ-FROM-WORD E2E FAIL" : "READ-FROM-WORD E2E PASS"); await browser.close(); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("FAIL", e.message); process.exit(1); });

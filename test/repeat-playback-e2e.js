@@ -27,7 +27,7 @@ function extId(dir) { const m = JSON.parse(fs.readFileSync(path.join(dir, "manif
       await page.waitForFunction(() => /^Loaded/.test(document.getElementById("progress").textContent), { timeout: 100000 });
       const sentences = await page.evaluate(() => [...document.querySelectorAll("#text-view .sentence")].map((s) => s.textContent.trim()));
       await page.evaluate(() => { window.__mockSpeech.spoken.length = 0; });
-      await page.click("#play");
+      await page.click("#play-toggle");
       await new Promise((r) => setTimeout(r, 1500 + sentences.length * 30));
       const spoken = await page.evaluate(() => window.__mockSpeech.spoken.slice());
       const norm = (s) => s.replace(/\s+/g, " ").trim();

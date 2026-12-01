@@ -29,7 +29,7 @@ const voicesJs = (list) => `Object.defineProperty(window.speechSynthesis,'getVoi
     await page.waitForFunction(() => /^Loaded|Could not|No readable/.test(document.getElementById("progress").textContent), { timeout: 100000 });
     await new Promise((r) => setTimeout(r, 400));
     const r = await page.evaluate(() => ({ lang: document.getElementById("language").value, notice: document.getElementById("voice-notice").textContent, voice: document.getElementById("voice").selectedOptions[0] && document.getElementById("voice").selectedOptions[0].textContent, text: document.getElementById("text-view").textContent.slice(0, 120) }));
-    await page.click("#play"); await new Promise((res) => setTimeout(res, 500));
+    await page.click("#play-toggle"); await new Promise((res) => setTimeout(res, 500));
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT + "-" + label.replace(/[^a-z0-9]+/gi, "_").slice(0, 40) + ".png", clip: { x: 0, y: 0, width: 1000, height: 560 } });
     r.progress = await page.evaluate(() => document.getElementById("progress").textContent);
     r.spoken = await page.evaluate(() => window.__mockSpeech.spoken.length);

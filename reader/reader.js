@@ -428,6 +428,20 @@ function shortName(name, max = 20) {
 function setFileStatus(full, shortText) { progressEl.textContent = shortText; progressEl.title = full; }
 
 function updateProgress(st) {
+  // Transport state sync: one toggle, Stop only when something can stop.
+  const tog = document.getElementById("play-toggle");
+  if (tog) {
+    const mode = st.state === "speaking" ? "pause" : st.state === "paused" ? "resume" : "play";
+    tog.dataset.mode = mode === "resume" ? "play" : mode; // resume shows the play glyph
+    const cap = mode[0].toUpperCase() + mode.slice(1);
+    tog.title = cap + " (Space)";
+    tog.setAttribute("aria-label", cap + " (Space)");
+    const lbl = tog.querySelector(".tg-label");
+    if (lbl) lbl.textContent = cap;
+  }
+  const stopBtn = document.getElementById("stop");
+  if (stopBtn) stopBtn.disabled = st.state === "idle";
+  if (controls) controls.dataset.state = st.state;
   progressEl.removeAttribute("title");
   if (st.state === "idle" && lastSpeechError) {
     setCollapsed(false); // the status line is hidden while collapsed: show the error
@@ -676,16 +690,17 @@ dropZone.addEventListener("drop", (e) => {
   handleFile(e.dataTransfer.files[0]);
 });
 
-document.getElementById("play").addEventListener("click", () => {
-  // Collapsed player has no Resume button: Play resumes a paused reading from where it stopped.
-  if (controls.classList.contains("collapsed") && engine.getState().state === "paused") { engine.resume(); return; }
+// Single stateful transport toggle (Play / Pause / Resume in one button).
+// Mode, label and icon are synced from engine state in updateProgress().
+document.getElementById("play-toggle").addEventListener("click", () => {
+  const stNow = engine.getState();
+  if (stNow.state === "speaking") { engine.pause(); return; }
+  if (stNow.state === "paused") { if (playbackAllowed()) engine.resume(); return; } // gated like old Play: unavailable voice blocks with the notice, never switches voice
   if (!playbackAllowed()) return;
   lastSpeechError = null;
-  if (truncatedAt >= 0 && engine.getState().state === "idle") { const k = truncatedAt; truncatedAt = -1; clearMark(); engine.load(sentences, k); }
+  if (truncatedAt >= 0 && stNow.state === "idle") { const k = truncatedAt; truncatedAt = -1; clearMark(); engine.load(sentences, k); }
   engine.play();
 });
-document.getElementById("pause").addEventListener("click", () => engine.pause());
-document.getElementById("resume").addEventListener("click", () => engine.resume());
 function stopPlayback() { lastSpeechError = null; engine.stop(); updateProgress(engine.getState()); }
 document.getElementById("stop").addEventListener("click", stopPlayback);
 // Compact layout: icon-only transport buttons keep their names for screen readers;
@@ -695,6 +710,7 @@ document.querySelectorAll(".transport button:not(.collapse-toggle)").forEach((b)
 const collapseBtn = document.getElementById("toggle-collapse");
 function setCollapsed(v) {
   controls.classList.toggle("collapsed", v);
+  document.body.classList.toggle("player-collapsed", v); // hides drop-zone/privacy callout: collapsed = transport + text only
   collapseBtn.setAttribute("aria-expanded", String(!v));
   const t = v ? "Expand the player" : "Collapse the player";
   collapseBtn.title = t; collapseBtn.setAttribute("aria-label", t);
@@ -706,7 +722,7 @@ settingsBtn.addEventListener("click", () => {
   settingsBtn.setAttribute("aria-expanded", String(open));
 });
 // Text size: this page view only, not saved anywhere.
-let readSize = 1.125;
+let readSize = 1.0625; // matches --read-size in reader.css
 function setReadSize(v) { readSize = Math.max(0.85, Math.min(2, v)); document.documentElement.style.setProperty("--read-size", readSize + "rem"); }
 document.getElementById("size-down").addEventListener("click", () => setReadSize(readSize - 0.125));
 document.getElementById("size-up").addEventListener("click", () => setReadSize(readSize + 0.125));
