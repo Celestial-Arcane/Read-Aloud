@@ -91,14 +91,19 @@ test("recommendVoice: a British English opt-in voice is offered for English (US)
   assert.equal(RATTS.chooseVoice([pip], null, "en-US").voice, null);
 });
 
-test("US English high Piper voices are listed for en-US but never recommended; Alba stays the en-US offer", () => {
+test("US English: LJSpeech is the en-US offer (owner decision Dec 1); Lessac/Ryan stay listed but unrecommended; Alba stays the en-GB offer and the en-US fallback", () => {
   const alba = { name: "Piper Alba", voiceURI: "piper:en_GB-alba-medium", localService: true, lang: "en-GB", altLangs: ["en-US"], optIn: true };
-  const hi = ["Lessac", "Ryan", "LJSpeech"].map((n) => ({ name: "Piper " + n, voiceURI: "piper:en_US-" + n.toLowerCase() + "-high", localService: true, lang: "en-US", optIn: true, noRecommend: true }));
-  const voices = [alba].concat(hi);
-  assert.equal(RATTS.recommendVoice(voices, null, "en-US", false).voice, alba);
-  assert.equal(RATTS.recommendVoice(hi, null, "en-US", false).voice, null);
-  hi.forEach((h) => assert.equal(RATTS.voiceMatches(h, "en-US"), true));
-  hi.forEach((h) => assert.equal(RATTS.voiceMatches(h, "en-GB"), false));
+  const lj = { name: "Piper LJSpeech", voiceURI: "piper:en_US-ljspeech-high", localService: true, lang: "en-US", optIn: true };
+  const nr = ["Lessac", "Ryan"].map((n) => ({ name: "Piper " + n, voiceURI: "piper:en_US-" + n.toLowerCase() + "-high", localService: true, lang: "en-US", optIn: true, noRecommend: true }));
+  const voices = [alba, nr[0], nr[1], lj];
+  const r = RATTS.recommendVoice(voices, null, "en-US", false);
+  assert.equal(r.voice, lj); // same-region voice wins over the British stand-in
+  assert.equal(r.accentMapped, false); // exact US match: no accent label
+  assert.equal(RATTS.recommendVoice([alba].concat(nr), null, "en-US", false).voice, alba); // stand-in fallback when no recommendable US voice exists
+  assert.equal(RATTS.recommendVoice(voices, null, "en-GB", false).voice, alba);
+  assert.equal(RATTS.recommendVoice(nr, null, "en-US", false).voice, null); // Lessac/Ryan alone: never recommended
+  nr.concat(lj).forEach((h) => assert.equal(RATTS.voiceMatches(h, "en-US"), true));
+  nr.concat(lj).forEach((h) => assert.equal(RATTS.voiceMatches(h, "en-GB"), false));
   assert.equal(RATTS.chooseVoice(voices, "piper:en_US-ryan-high", "en-US").voice.name, "Piper Ryan");
   assert.equal(RATTS.chooseVoice(voices, null, "en-US").voice, null);
 });

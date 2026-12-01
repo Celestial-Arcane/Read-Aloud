@@ -1,4 +1,4 @@
-/* The optional Piper voice offer (shown for English with the British Alba voice) must not grow the sticky player:
+/* The optional Piper voice offer (shown for English) must not grow the sticky player:
  * it sits in normal page flow under #controls. Chromium, headless, real extension pages; no audio, no download is started.
  * Needs RA_CHROME (Chromium executable) and puppeteer-core (RA_PUPPETEER_CORE or node_modules). Screenshots go to RA_OUT. Run on Linux only; other platforms untested. */
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
