@@ -6,9 +6,47 @@
 (function (root) {
   "use strict";
 
+  // Split a sentence that is longer than max characters into parts of at most max. mode "space" cuts at the last space
+  // before max (the previous behaviour, kept for comparison); mode "clause" prefers the last strong boundary (; : and the
+  // Arabic semicolon, or a spaced dash) and then the last comma (, or the Arabic comma) that leaves a part of at least 40%
+  // of max, and only then falls back to the last space. A boundary needs whitespace after it, so numbers such as 1,234 or
+  // 3:30 are never cut. No characters are dropped: the parts are the text trimmed at the cut points.
+  function splitLongSentence(sentence, max, mode) {
+    var parts = [];
+    var rest = String(sentence || "");
+    var minLen = Math.floor(max * 0.4);
+    while (rest.length > max) {
+      var cut = -1;
+      if (mode === "clause") {
+        var strong = -1, weak = -1;
+        for (var i = minLen - 1; i < max && i < rest.length - 1; i++) {
+          var ch = rest.charAt(i), next = rest.charAt(i + 1);
+          if (!/\s/.test(next)) continue;
+          if (ch === ";" || ch === ":" || ch === "\u061B") strong = i + 1;
+          else if (ch === "," || ch === "\u060C") weak = i + 1;
+          else if ((ch === "\u2014" || ch === "\u2013") && /\s/.test(rest.charAt(i - 1))) strong = i + 1;
+        }
+        cut = strong > 0 ? strong : weak;
+      }
+      if (cut <= 0) {
+        cut = rest.lastIndexOf(" ", max);
+        if (cut <= 0) {
+          cut = max;
+          var hi = rest.charCodeAt(cut - 1); // never split a surrogate pair (emoji, rare Arabic/CJK symbols)
+          if (hi >= 0xD800 && hi <= 0xDBFF) cut -= 1;
+        }
+      }
+      parts.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) parts.push(rest);
+    return parts;
+  }
+
   function createEngine(opts) {
     var options = opts || {};
     var synth = root.speechSynthesis;
+    var UtterCtor = null;        // set by useSynth (page-side Piper proxy); null = the browser's own
     var sentences = [];
     var index = 0;               // index of the sentence being spoken / next to speak
     var state = "idle";          // idle | speaking | paused
@@ -32,7 +70,7 @@
     }
 
     function supported() {
-      return typeof synth !== "undefined" && typeof root.SpeechSynthesisUtterance !== "undefined";
+      return typeof synth !== "undefined" && (!!UtterCtor || typeof root.SpeechSynthesisUtterance !== "undefined");
     }
 
     function getState() {
@@ -53,7 +91,7 @@
         emit("state", getState());
         return;
       }
-      var utter = new root.SpeechSynthesisUtterance(sentences[index]);
+      var utter = new (UtterCtor || root.SpeechSynthesisUtterance)(sentences[index]);
       if (options.voice) utter.voice = options.voice;
       if (typeof options.rate === "number") utter.rate = options.rate;
       if (typeof options.pitch === "number") utter.pitch = options.pitch;
@@ -77,6 +115,8 @@
       startSeen = false;
       utter.onstart = function () { startSeen = true; };
       synth.speak(utter);
+      if (typeof synth.prefetchAhead === 'function') { var ahead = [], depth = synth.lookahead || 1; for (var q = 1; q <= depth && index + q < sentences.length; q++) if (sentences[index + q]) ahead.push(sentences[index + q]); if (ahead.length) { try { synth.prefetchAhead(ahead, utter.voice); } catch (e) {} } } /* candidate look-ahead window (Piper) */
+      else if (typeof synth.prefetch === 'function' && sentences[index + 1]) { try { synth.prefetch(sentences[index + 1], utter.voice); } catch (e) {} } /* optional look-ahead hook (Piper) */
       armWatchdog();
       emit("state", getState());
     }
@@ -117,18 +157,7 @@
     // (notably network voices), so overlong sentences are hard-split at load.
     // sentenceMap keeps each queue entry's original sentence for highlighting.
     var MAX_UTTERANCE = 260;
-    function splitLong(sentence) {
-      var parts = [];
-      var rest = sentence;
-      while (rest.length > MAX_UTTERANCE) {
-        var cut = rest.lastIndexOf(" ", MAX_UTTERANCE);
-        if (cut <= 0) cut = MAX_UTTERANCE;
-        parts.push(rest.slice(0, cut).trim());
-        rest = rest.slice(cut).trim();
-      }
-      if (rest) parts.push(rest);
-      return parts;
-    }
+    function splitLong(sentence) { return splitLongSentence(sentence, MAX_UTTERANCE, "clause"); }
 
     function load(newSentences, startIndex) {
       stopInternal();
@@ -175,9 +204,9 @@
       }
     }
 
-    function stopInternal() {
+    function stopInternal(keepFrom) {
       disarmWatchdog();
-      if (supported()) synth.cancel();
+      if (supported()) { if (typeof keepFrom === "number" && typeof synth.prefetchAhead === "function") { var kw = [], depth = synth.lookahead || 1; for (var q = 0; q <= depth && keepFrom + q < sentences.length; q++) if (sentences[keepFrom + q]) kw.push(sentences[keepFrom + q]); synth.cancel({ keep: kw }); } else synth.cancel(); }
       currentUtter = null;
       state = "idle";
     }
@@ -191,7 +220,7 @@
     function next() {
       if (index < sentences.length - 1) {
         var wasSpeaking = state === "speaking" || state === "paused";
-        stopInternal();
+        stopInternal(wasSpeaking ? index + 1 : undefined);
         index++;
         if (wasSpeaking) { state = "speaking"; speakCurrent(); }
         else emit("state", getState());
@@ -201,7 +230,7 @@
     function prev() {
       if (index > 0) {
         var wasSpeaking = state === "speaking" || state === "paused";
-        stopInternal();
+        stopInternal(wasSpeaking ? index - 1 : undefined);
         index--;
         if (wasSpeaking) { state = "speaking"; speakCurrent(); }
         else emit("state", getState());
@@ -217,6 +246,8 @@
     function setRate(rate) {
       if ((typeof options.rate === "number" ? options.rate : 1) === rate) return; // unchanged: never restart the sentence being read
       options.rate = rate;
+      // Piper: change the playback speed of the sentence being read, no restart. Other synths (native) and paused playback keep the existing behaviour.
+      if (state === "speaking" && typeof synth.setLiveRate === "function") { var live = false; try { live = synth.setLiveRate(rate) === true; } catch (err) {} if (live) { if (currentUtter) currentUtter.rate = rate; return; } }
       // Rate only applies to new utterances; restart the current one if playing.
       if (state === "speaking") {
         stopInternal();
@@ -265,6 +296,7 @@
       setRate: setRate,
       setPitch: setPitch,
       setVoice: setVoice,
+      useSynth: function (s, U) { var n = s || root.speechSynthesis; if (n === synth) return true; try { synth.cancel(); } catch (e) {} synth = n; UtterCtor = s ? U : null; return true; },
       setLang: setLang,
       getState: getState
     };
@@ -279,6 +311,7 @@
   function voiceMatches(v, lang) {
     var want = String(lang).toLowerCase();
     var l = String(v.lang || "").toLowerCase().replace("_", "-");
+    if (v.altLangs && v.altLangs.some(function (a) { return String(a).toLowerCase() === want; })) return true;
     return l === want || l.indexOf(want + "-") === 0;
   }
 
@@ -293,7 +326,7 @@
     lang = lang || "en-US";
     var all = voices;
     var eligible = voices.filter(function (v) { return voiceMatches(v, lang); });
-    var locals = eligible.filter(function (v) { return v.localService !== false; });
+    var locals = eligible.filter(function (v) { return v.localService !== false && !v.optIn; }); // optIn voices (Piper) are never picked automatically
     var onlines = eligible.filter(function (v) { return v.localService === false; });
     var r = { voice: null, needsChoice: false, savedMissing: false, localCount: locals.length,
               onlineCount: onlines.length, noLangVoice: all.length > 0 && eligible.length === 0 };
@@ -311,5 +344,20 @@
     return r;
   }
 
-  root.RATTS = { createEngine: createEngine, chooseVoice: chooseVoice, voiceMatches: voiceMatches };
+  // Browser-aware first-use recommendation. It never changes the active voice and never starts a
+  // download. A voice the user saved is respected; in Edge the verified local voice that
+  // chooseVoice picks is used as is; elsewhere an opt-in (Piper) voice for the chosen language is
+  // offered as a recommendation the user must accept, and must then download explicitly.
+  function recommendVoice(voices, savedURI, lang, isEdge) {
+    if (savedURI) return { voice: null, reason: "saved-choice" };
+    if (isEdge) return { voice: null, reason: "edge-uses-local" };
+    var opt = (voices || []).filter(function (v) { return v.optIn && !v.noRecommend && voiceMatches(v, lang || "en-US"); })[0];
+    if (!opt) return { voice: null, reason: "none-for-language" };
+    // accentMapped: the voice is for another regional variant of the language (for example a British
+    // English voice offered for English (United States)). The UI must say so.
+    var want = String(lang || "en-US").toLowerCase(), vl = String(opt.lang || "").toLowerCase().replace("_", "-");
+    return { voice: opt, reason: "optin-recommended", accentMapped: !(vl === want || vl.indexOf(want + "-") === 0) };
+  }
+
+  root.RATTS = { createEngine: createEngine, chooseVoice: chooseVoice, voiceMatches: voiceMatches, recommendVoice: recommendVoice, splitLongSentence: splitLongSentence };
 })(typeof self !== "undefined" ? self : this);

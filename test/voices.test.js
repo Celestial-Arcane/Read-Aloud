@@ -59,3 +59,46 @@ test("an empty voice list is not treated as a missing chosen voice", () => {
   assert.equal(c.savedMissing, false);
   assert.equal(c.noLangVoice, false);
 });
+
+test("recommendVoice: Edge uses its local voice, others get the opt-in voice offered, saved choice wins, nothing is auto-selected", () => {
+  const pip = { name: "Piper Alba", voiceURI: "piper:alba", localService: true, lang: "en-GB", optIn: true };
+  const loc = v("Zira", "en-GB", true);
+  const voices = [loc, pip];
+  assert.equal(RATTS.recommendVoice(voices, null, "en-GB", false).voice, pip);
+  assert.equal(RATTS.recommendVoice(voices, null, "en-GB", true).voice, null);
+  assert.equal(RATTS.recommendVoice(voices, "local://Zira", "en-GB", false).voice, null);
+  assert.equal(RATTS.recommendVoice(voices, null, "en-US", false).voice, null);
+  assert.equal(RATTS.chooseVoice(voices, null, "en-GB").voice, loc);
+  assert.equal(RATTS.chooseVoice([pip], null, "en-GB").voice, null);
+});
+
+test("recommendVoice: a British English opt-in voice is offered for English (US) with accentMapped, never auto-selected; exact matches are not marked", () => {
+  const pip = { name: "Piper Alba", voiceURI: "piper:alba", localService: true, lang: "en-GB", altLangs: ["en-US"], optIn: true };
+  const loc = v("Zira", "en-US", true);
+  const voices = [loc, pip];
+  const r = RATTS.recommendVoice(voices, null, "en-US", false);
+  assert.equal(r.voice, pip);
+  assert.equal(r.accentMapped, true);
+  assert.equal(RATTS.recommendVoice(voices, null, "en-GB", false).accentMapped, false);
+  assert.equal(RATTS.recommendVoice(voices, null, "en", false).accentMapped, false);
+  assert.equal(RATTS.recommendVoice(voices, null, "en-US", true).voice, null);
+  assert.equal(RATTS.recommendVoice(voices, "local://Zira", "en-US", false).voice, null);
+  assert.equal(RATTS.recommendVoice(voices, null, "fr-FR", false).voice, null);
+  assert.equal(RATTS.voiceMatches(pip, "en-US"), true);
+  assert.equal(RATTS.voiceMatches(pip, "en-AU"), false);
+  // the online/local voice is still what chooseVoice picks; the opt-in voice is never chosen for the user
+  assert.equal(RATTS.chooseVoice(voices, null, "en-US").voice, loc);
+  assert.equal(RATTS.chooseVoice([pip], null, "en-US").voice, null);
+});
+
+test("US English high Piper voices are listed for en-US but never recommended; Alba stays the en-US offer", () => {
+  const alba = { name: "Piper Alba", voiceURI: "piper:en_GB-alba-medium", localService: true, lang: "en-GB", altLangs: ["en-US"], optIn: true };
+  const hi = ["Lessac", "Ryan", "LJSpeech"].map((n) => ({ name: "Piper " + n, voiceURI: "piper:en_US-" + n.toLowerCase() + "-high", localService: true, lang: "en-US", optIn: true, noRecommend: true }));
+  const voices = [alba].concat(hi);
+  assert.equal(RATTS.recommendVoice(voices, null, "en-US", false).voice, alba);
+  assert.equal(RATTS.recommendVoice(hi, null, "en-US", false).voice, null);
+  hi.forEach((h) => assert.equal(RATTS.voiceMatches(h, "en-US"), true));
+  hi.forEach((h) => assert.equal(RATTS.voiceMatches(h, "en-GB"), false));
+  assert.equal(RATTS.chooseVoice(voices, "piper:en_US-ryan-high", "en-US").voice.name, "Piper Ryan");
+  assert.equal(RATTS.chooseVoice(voices, null, "en-US").voice, null);
+});

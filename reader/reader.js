@@ -24,6 +24,8 @@ let sentences = [];
 let sentenceEls = [];
 let lastSpeechError = null;
 let savedVoiceURI = null;
+let autoVoiceURI = null; // default Piper pick (model already downloaded): used for this view only, never saved
+let voiceTouched = false; // the user changed the voice by hand in this view
 let userChoseLang = false; // set when the user picks a language; detection never overrides it
 let voiceLang = "en-US"; // chosen by the user in the Language control; English by default; not stored
 let connNote = ""; // connection message shown in the voice notice
@@ -35,7 +37,7 @@ const voiceNotice = document.getElementById("voice-notice");
 
 function voiceChoice() {
   const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
-  return window.RATTS.chooseVoice(voices, savedVoiceURI, voiceLang);
+  return window.RATTS.chooseVoice(voices, savedVoiceURI || autoVoiceURI, voiceLang);
 }
 
 // Online voices are listed automatically with local ones. The browser or OS
@@ -425,7 +427,7 @@ function updateProgress(st) {
   progressEl.removeAttribute("title");
   if (st.state === "idle" && lastSpeechError) {
     setCollapsed(false); // the status line is hidden while collapsed: show the error
-    progressEl.textContent = "Speech error: " + lastSpeechError +
+    progressEl.textContent = lastSpeechError === "piper-failed" ? "Piper stopped (see the Piper note under Voice)." : "Speech error: " + lastSpeechError +
       (connNote.startsWith("The online voice stopped") ? " (see the voice notice)." : " — your system may have no speech voices installed.");
   } else {
     progressEl.textContent = st.total
@@ -545,9 +547,49 @@ function resetDocument() {
 
 /* ---------- Voices ---------- */
 
+/* First-use recommendation (per view, never saved): outside Edge, offer an on-device opt-in voice (Piper)
+   for the chosen language. Accepting only selects it; the explicit download step still follows. */
+let recoDismissed = false, autoSelecting = false, recoTok = 0;
+function isEdgeBrowser() { return /\bEdg(e|A|iOS)?\//.test(navigator.userAgent || ""); }
+function updateRecommendation(voices) {
+  let box = document.getElementById("voice-reco");
+  if (!box) {
+    box = document.createElement("div"); box.id = "voice-reco"; box.className = "hint"; box.setAttribute("role", "status"); box.hidden = true; box.style.cssText = "flex-wrap:wrap;gap:.4rem .6rem;align-items:center;margin:.4rem 0";
+    const ctl = document.getElementById("controls"); (ctl && ctl.parentNode ? ctl.parentNode.insertBefore(box, ctl.nextSibling) : voiceNotice.parentNode.insertBefore(box, voiceNotice.nextSibling)); /* in page flow under the sticky player, so the offer never grows the sticky area */
+  }
+  const rec = window.RATTS.recommendVoice(voices, savedVoiceURI, voiceLang, isEdgeBrowser());
+  ++recoTok;
+  if (!rec.voice || recoDismissed) { box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none"; return; }
+  const t = document.createElement("span"); t.style.flex = "1 1 100%";
+  t.textContent = "Optional: " + rec.voice.name + (rec.accentMapped ? " (British English accent, smaller download; US English Piper voices are in the voice list)" : "") + " runs on your device, but it needs a download of about " + (rec.voice.sizeMB || 63) + " MB before it can speak. Nothing downloads until you press Download now." + (voiceChoice().voice ? " Your current voice keeps working meanwhile." : "") + " ";
+  const use = document.createElement("button"); use.type = "button"; use.textContent = "Choose " + rec.voice.name;
+  const no = document.createElement("button"); no.type = "button"; no.textContent = "Not now";
+  use.onclick = () => { const cur = window.speechSynthesis ? window.speechSynthesis.getVoices() : voices; const i = cur.findIndex((v) => v.voiceURI === rec.voice.voiceURI); if (i >= 0) { voiceSelect.value = String(i); voiceSelect.dispatchEvent(new Event("change")); } box.hidden = true; box.style.display = "none"; };
+  no.onclick = () => { recoDismissed = true; box.hidden = true; box.style.display = "none"; };
+  // Already downloaded (verified sizes in this extension's storage): Piper becomes the default voice.
+  // Never saved as a manual choice, never fetches; if it is missing, the offer below is shown instead.
+  const tok = ++recoTok, startVal = voiceSelect.value, synth = window.speechSynthesis;
+  const stored = synth && typeof synth.piperStored === "function" ? synth.piperStored(rec.voice) : Promise.resolve(false);
+  stored.then((ok) => {
+    if (tok !== recoTok) return;
+    /* The old offer stays on screen until this check finishes, then is swapped in one step (no blank flicker on voice-list refreshes). */
+    if (ok && !savedVoiceURI && !voiceTouched && voiceSelect.value === startVal && voices.indexOf(rec.voice) >= 0) {
+      box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none";
+      autoSelecting = true; autoVoiceURI = rec.voice.voiceURI;
+      try { voiceSelect.value = String(voices.indexOf(rec.voice)); engine.setVoice(rec.voice); voiceSelect.dispatchEvent(new Event("change")); } finally { autoSelecting = false; }
+      updateVoiceNotice(voiceChoice());
+    } else if (!ok && !savedVoiceURI) {
+      const key = rec.voice.name + "|" + (rec.accentMapped ? 1 : 0) + "|" + voices.length;
+      /* Same offer already on screen: keep its buttons (a refresh must not swap the node under a click). */
+      if (!(box.dataset.recoKey === key && !box.hidden && box.childNodes.length === 3)) { box.replaceChildren(t, use, no); box.dataset.recoKey = key; }
+      box.hidden = false; box.style.display = "flex";
+    } else { box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none"; }
+  });
+}
+
 function populateVoices() {
   const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
-  const choice = window.RATTS.chooseVoice(voices, savedVoiceURI, voiceLang);
+  const choice = window.RATTS.chooseVoice(voices, savedVoiceURI || autoVoiceURI, voiceLang);
   voiceSelect.innerHTML = "";
   const listed = voices
     .map((v, i) => ({ v, i }))
@@ -558,10 +600,10 @@ function populateVoices() {
     def.value = "";
     def.textContent = "Default (voices unavailable)";
     voiceSelect.appendChild(def);
-  } else if (!listed.length || choice.savedMissing || choice.needsChoice) {
+  } else if (!listed.length || choice.savedMissing || choice.needsChoice || !choice.voice) {
     const none = document.createElement("option");
     none.value = "";
-    none.textContent = choice.savedMissing ? "Selected voice unavailable" : choice.needsChoice ? "Choose a voice" : "No voices for this language";
+    none.textContent = choice.savedMissing ? "Selected voice unavailable" : (choice.needsChoice || listed.some(({ v }) => v.optIn)) ? "Choose a voice" : "No voices for this language";
     voiceSelect.appendChild(none);
   }
   listed.forEach(({ v, i }) => {
@@ -580,7 +622,10 @@ function populateVoices() {
     engine.setVoice(null);
   }
   updateVoiceNotice(choice);
+  updateRecommendation(voices);
   voiceSelect.onchange = () => {
+    if (!autoSelecting) { voiceTouched = true; autoVoiceURI = null; }
+    if (autoSelecting) return; // default pick of an already downloaded voice: not a saved manual choice
     const i = voiceSelect.value === "" ? -1 : parseInt(voiceSelect.value, 10);
     savedVoiceURI = i >= 0 ? voices[i].voiceURI : null;
     engine.setVoice(i >= 0 ? voices[i] : null);
@@ -592,7 +637,7 @@ function populateVoices() {
 
 const langSelect = document.getElementById("language");
 langSelect.addEventListener("change", (e) => {
-  userChoseLang = true; langNote = ""; // manual choice wins over document detection from now on
+  userChoseLang = true; langNote = ""; autoVoiceURI = null; voiceTouched = false; // manual choice wins over document detection from now on
   voiceLang = e.target.value;
   savedVoiceURI = null;
   populateVoices();
@@ -717,7 +762,7 @@ engine.on("end", updateProgress);
 engine.on("error", (e) => {
   lastSpeechError = e.error || "unknown";
   const cur = voiceChoice().voice;
-  if (cur && cur.localService === false) {
+  if (cur && cur.localService === false && e.error !== "piper-failed") {
     connNote = "The online voice stopped (connection problem or the voice service is unavailable). Position kept: " +
       "check the connection and press Play to continue from this sentence, or choose another voice.";
     populateVoices();

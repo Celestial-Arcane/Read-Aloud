@@ -25,6 +25,8 @@ header .hint { margin-bottom: 12px; }
 
 #controls { position: sticky; top: 0; z-index: 5; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin-bottom: 14px; box-shadow: var(--shadow); }
 #controls[hidden] { display: none; }
+#controls[hidden] + #voice-reco { display: none !important; }
+#voice-reco { margin: 0 0 10px; }
 #controls .row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .transport button { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 40px; }
 .transport button.primary { flex: 2 1 auto; }

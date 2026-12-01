@@ -420,6 +420,25 @@
     return { lang: LANG_LABELS[requested] ? requested : "en-US", detected: false };
   }
 
+  // ---- Piper through the extension's offscreen host (prototype) ----
+  var PIPER_WEB = {
+    "piper:en_US-lessac-high": { name: "Piper Lessac", lang: "en-US", voiceURI: "piper:en_US-lessac-high", piperId: "en_US-lessac-high", localService: true },
+    "piper:en_US-ryan-high": { name: "Piper Ryan", lang: "en-US", voiceURI: "piper:en_US-ryan-high", piperId: "en_US-ryan-high", localService: true },
+    "piper:en_US-ljspeech-high": { name: "Piper LJSpeech", lang: "en-US", voiceURI: "piper:en_US-ljspeech-high", piperId: "en_US-ljspeech-high", localService: true }
+  };
+  function PUtter(text) { this.text = text; this.voice = null; this.lang = ""; this.rate = 1; this.pitch = 1; this.volume = 1; }
+  var proxy = null;
+  function piperProxy() {
+    if (proxy) return proxy;
+    if (!window.RAPiperBridge || typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage || !chrome.runtime.onMessage) return null;
+    var bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
+    var sid = Array.prototype.map.call(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+    proxy = window.RAPiperBridge.createProxy({ onHostLost: function () { toast("Piper reading stopped: the browser paused or restarted ReadAloud in the background. Right-click the text and choose Read from here to start again."); }, onClosed: function () { try { if (engine) engine.stop(); } catch (e) {} removeControlBar(); clearHighlight(); }, newSid: function () { return sid; }, send: function (m) { try { var p = chrome.runtime.sendMessage(m); if (p && p.catch) p.catch(function () {}); } catch (e) {} } });
+    chrome.runtime.onMessage.addListener(function (msg, sender, reply) { if (!sender || sender.id !== chrome.runtime.id || sender.tab || !msg) return; if (msg.ra === "piper-ev") proxy.deliver(msg); else if (msg.ra === "piper-ping" && msg.sid === sid) { try { reply({ ok: true, sid: sid }); } catch (e) {} } });
+    window.addEventListener("pagehide", function () { try { proxy.close(); } catch (e) {} });
+    return proxy;
+  }
+
   function startReading(text, rate, cb, requestedLang, fromPoint) {
     var pick = resolveLang(text, requestedLang);
     currentLang = pick.lang;
@@ -432,7 +451,7 @@
         var bar = ensureControlBar();
         bar.update(st);
         updateHighlight(st);
-        if (st.state === "idle") { removeControlBar(); clearHighlight(); }
+        if (st.state === "idle") { removeControlBar(); clearHighlight(); if (proxy) proxy.close(); }
       });
       engine.on("progress", function (st) {
         if (controlBar) controlBar.update(st);
@@ -483,12 +502,31 @@
     if (window.RAStore && window.RATTS.chooseVoice && window.speechSynthesis) {
       RAStore.loadSettings(function (s) {
         var voices = (speechSynthesis.getVoices ? speechSynthesis.getVoices() : []) || [];
+        // Saved Piper voice: spoken by the extension's own offscreen engine through the local bridge (no fallback voice).
+        if (s.voiceURI && PIPER_WEB[s.voiceURI] && pick.lang === "en-US" && piperProxy()) {
+          // Ask the background whether this browser has a Piper host (Chromium offscreen document). Without one the old path runs unchanged.
+          var settled = false, go = function (hasHost) {
+            if (settled) return; settled = true;
+            if (hasHost) { piperProxy().reactivate(); engine.useSynth(piperProxy(), PUtter); engine.setLang(pick.lang); engine.setVoice(PIPER_WEB[s.voiceURI]); begin(); }
+            else continueNative(s, voices);
+          };
+          try { var pr = chrome.runtime.sendMessage({ ra: "piper-probe" }); if (pr && pr.then) pr.then(function (r) { go(!!(r && r.ok)); }, function () { go(false); }); else go(false); } catch (e) { go(false); }
+          setTimeout(function () { go(false); }, 1500);
+          return;
+        }
+        continueNative(s, voices);
+      });
+    } else {
+      begin();
+    }
+    function continueNative(s, voices) {
         var picked = null;
+        if (engine.useSynth) engine.useSynth(null);
         if (s.voiceURI) {
           for (var i = 0; i < voices.length; i++) if (voices[i].voiceURI === s.voiceURI) picked = voices[i];
           // A chosen voice that is missing is not replaced silently (English reading keeps this rule).
           if (!picked && voices.length && pick.lang === "en-US") {
-            cb({ ok: false, reason: "voice-unavailable", onlineCount: 0 });
+            cb({ ok: false, reason: "voice-unavailable", onlineCount: 0, piper: /^piper:/.test(String(s.voiceURI)) });
             return;
           }
           // A saved voice of another language is not used for this language.
@@ -504,15 +542,17 @@
         engine.setLang(pick.lang);
         if (choice.voice) engine.setVoice(choice.voice);
         begin();
-      });
-    } else {
-      begin();
     }
   }
 
 
   // "Read from here": the text from the right-clicked word to the end of the
   // page text. The click point comes from content/right-click-point.js.
+  // Shown when the chosen voice is not in this browser's voice list. The Piper wording is used only when the saved voice id is a Piper id; otherwise the message is generic. No other voice is used.
+  function voiceUnavailableMsg(r) {
+    return (r && r.piper ? "Your chosen voice is a Piper voice, which web pages can't use yet." : "Your chosen voice isn't available right now.") +
+      " Nothing was read and no other voice was used. You can choose another voice in the reader.";
+  }
   function toast(msg) {
     var t = document.createElement("div");
     t.setAttribute("role", "status");
@@ -567,6 +607,7 @@
     }
     startReading(res.text, msg.rate, function (r) {
       if (!r.ok) toast(r.reason === "no-lang-voice" ? "No voice for " + (r.langLabel || "this language") + ". Installed voice languages: " + (r.installed || "none") + "."
+        : r.reason === "voice-unavailable" ? voiceUnavailableMsg(r)
         : "ReadAloud could not start reading here (" + r.reason + ").");
       cb(r);
     }, msg.lang || "en-US", true);
