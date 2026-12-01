@@ -135,7 +135,11 @@ async function stopOcr() {
 }
 
 async function pageToCanvas(page) {
-  const viewport = page.getViewport({ scale: 2 });
+  // Pixel floor for compact-packaged scans: their page boxes can be a few
+  // hundred points wide, where a fixed 2x render leaves too few pixels for
+  // reliable recognition. Normal pages (>=500 pt at 1x) keep the 2x render.
+  const at1 = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: Math.max(2, 1000 / at1.width) });
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);

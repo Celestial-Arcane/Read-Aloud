@@ -351,12 +351,16 @@
   function recommendVoice(voices, savedURI, lang, isEdge) {
     if (savedURI) return { voice: null, reason: "saved-choice" };
     if (isEdge) return { voice: null, reason: "edge-uses-local" };
-    var opt = (voices || []).filter(function (v) { return v.optIn && !v.noRecommend && voiceMatches(v, lang || "en-US"); })[0];
-    if (!opt) return { voice: null, reason: "none-for-language" };
+    var cand = (voices || []).filter(function (v) { return v.optIn && !v.noRecommend && voiceMatches(v, lang || "en-US"); });
+    if (!cand.length) return { voice: null, reason: "none-for-language" };
     // accentMapped: the voice is for another regional variant of the language (for example a British
     // English voice offered for English (United States)). The UI must say so.
-    var want = String(lang || "en-US").toLowerCase(), vl = String(opt.lang || "").toLowerCase().replace("_", "-");
-    return { voice: opt, reason: "optin-recommended", accentMapped: !(vl === want || vl.indexOf(want + "-") === 0) };
+    var want = String(lang || "en-US").toLowerCase();
+    var accented = function (v) { var vl = String(v.lang || "").toLowerCase().replace("_", "-"); return !(vl === want || vl.indexOf(want + "-") === 0); };
+    // A voice for the chosen region wins over an accent-mapped stand-in (owner decision Dec 1: the US
+    // voice is offered for English (United States)); the stand-in stays as the fallback offer.
+    var opt = cand.filter(function (v) { return !accented(v); })[0] || cand[0];
+    return { voice: opt, reason: "optin-recommended", accentMapped: accented(opt) };
   }
 
   root.RATTS = { createEngine: createEngine, chooseVoice: chooseVoice, voiceMatches: voiceMatches, recommendVoice: recommendVoice, splitLongSentence: splitLongSentence };

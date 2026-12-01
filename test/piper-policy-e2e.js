@@ -87,13 +87,13 @@ let fail=0; const chk=(c,m)=>{console.log(c?"  ok:":"  FAIL:",m); if(!c) fail++;
  const o8=await opfs(pg); console.log("  info P8 after Play:",JSON.stringify({note:s8.note,progress:s8.progress,files:o8}));
  chk(hf.length===0,"P8 valid-size invalid model: no huggingface request ("+hf.length+")"); chk(/stopped|not downloaded/i.test(s8.progress+" "+(s8.note||"")),"P8 failure is shown to the user");
  await browser.close();
- // P9 English (United States): British Alba is offered with a clear label, listed, not selected, nothing fetched
+ // P9 English (United States): the US LJSpeech voice is offered (owner decision Dec 1), Alba still listed, nothing selected or fetched
  ({browser,pg}=await launch({block:true,lang:"en-US"})); let s9=await S(pg);
- const t9=await pg.evaluate(()=>{const r=document.getElementById("voice-reco"); const v=document.getElementById("voice"); return {text:r?r.textContent:"", listed:[...v.options].some(o=>/^Piper Alba/.test(o.textContent))};});
+ const t9=await pg.evaluate(()=>{const r=document.getElementById("voice-reco"); const v=document.getElementById("voice"); return {text:r?r.textContent:"", listedA:[...v.options].some(o=>/^Piper Alba/.test(o.textContent)), listedL:[...v.options].some(o=>/^Piper LJSpeech/.test(o.textContent))};});
  chk(s9.offer&&!/^Piper/.test(s9.voice),"P9 en-US: offer shown, Piper NOT selected ("+s9.voice+")");
- chk(/British English/.test(t9.text)&&/Download now/.test(t9.text),"P9 en-US: offer says British English and that nothing downloads until Download now");
- chk(t9.listed,"P9 en-US: Piper Alba is listed in the voice menu"); chk(hf.length===0,"P9 en-US: no huggingface request ("+hf.length+")");
- await pg.screenshot({path:OUT+"/policy-9-en-US-british-offer.png"});
+ chk(/Piper LJSpeech/.test(t9.text)&&!/British English/.test(t9.text)&&/Download now/.test(t9.text),"P9 en-US: offer is the US LJSpeech voice with no British label, nothing downloads until Download now");
+ chk(t9.listedA&&t9.listedL,"P9 en-US: Piper Alba and Piper LJSpeech are both listed in the voice menu"); chk(hf.length===0,"P9 en-US: no huggingface request ("+hf.length+")");
+ await pg.screenshot({path:OUT+"/policy-9-en-US-ljspeech-offer.png"});
  await pickP(pg); await sleep(500); await pg.click("#play"); await sleep(2500); s9=await S(pg);
  chk(/not downloaded/.test(s9.note||"")&&hf.length===0,"P9 en-US: Play without a model says not downloaded, nothing fetched");
  await browser.close();
