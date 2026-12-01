@@ -50,7 +50,7 @@ function extId(dir) {
       let msg;
       try { await settle(/Loaded|Could not read|No readable|cancelled/, 110000); msg = await prog(); } catch (e) { msg = "TIMEOUT: " + (await prog()); }
       const st = await state();
-      await reader.evaluate(() => document.getElementById("play").click());
+      await reader.evaluate(() => document.getElementById("play-toggle").click());
       await new Promise((r) => setTimeout(r, 600));
       const after = await reader.evaluate(() => ({ speaking: speechSynthesis.speaking, p: document.getElementById("progress").textContent }));
       const real = fs.existsSync(file) && /could not be found/i.test(msg) === false; // a missing fixture must never count as a pass

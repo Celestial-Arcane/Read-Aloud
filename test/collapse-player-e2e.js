@@ -1,4 +1,4 @@
-/* Collapsible player (MOCK speech, not audio): expanded = full controls; collapsed = Back, Play, Pause, Forward and the expand arrow only
+/* Collapsible player (MOCK speech, not audio): expanded = full controls; collapsed = Back, Play/Pause toggle, Forward, Stop and the expand arrow only
  * (Cancel only while a scan is recognised). Playback works while collapsed, Settings state survives, the active sentence stays clear
  * of the strip, the arrow points up when expanded and down when collapsed, keyboard toggles. 1280/390/320px. */
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
@@ -23,23 +23,25 @@ const sleep = (t) => new Promise((r) => setTimeout(r, t));
     const geo = () => pg.evaluate(() => { const c = document.getElementById("controls").getBoundingClientRect(); const a = document.getElementById("toggle-collapse"); return { h: Math.round(c.height), sw: document.documentElement.scrollWidth, vw: innerWidth, exp: a.getAttribute("aria-expanded"), label: a.getAttribute("aria-label"), tf: getComputedStyle(a.querySelector("svg")).transform, sx: Math.round(c.right) }; });
     let v = await vis(); const full = v.length;
     let g = await geo();
-    ck(v.includes("toggle-collapse") && v.includes("stop") && v.includes("resume") && (w > 520 ? v.includes("rate") : v.includes("toggle-settings") && v.includes("size-up")) && g.exp === "true", `${w}px expanded: full controls (${full} visible incl. stop, resume, ${w > 520 ? "rate" : "Settings and A+"}), arrow present, aria-expanded true`);
+    ck(v.includes("toggle-collapse") && v.includes("stop") && v.includes("play-toggle") && (w > 520 ? v.includes("rate") : v.includes("toggle-settings") && v.includes("size-up")) && g.exp === "true", `${w}px expanded: full controls (${full} visible incl. stop, play-toggle, ${w > 520 ? "rate" : "Settings and A+"}), arrow present, aria-expanded true`);
     // Settings preserved across collapse
     if (w <= 520) await pg.click("#toggle-settings");
     const settingsVisibleBefore = (await vis()).includes("rate");
     await pg.click("#toggle-collapse"); await sleep(250); v = await vis(); g = await geo();
-    const want = ["prev", "play", "pause", "next", "toggle-collapse"];
+    const want = ["prev", "play-toggle", "next", "stop", "toggle-collapse"];
     ck(JSON.stringify([...v].sort()) === JSON.stringify([...want].sort()), `${w}px collapsed shows only ${want.join(", ")}: got ${v.join(", ")}`);
-    ck(g.exp === "false" && /Expand/.test(g.label) && g.tf !== "none" && g.h <= 64 && g.sw <= g.vw, `${w}px collapsed: aria-expanded false, label "${g.label}", arrow rotated (down), height ${g.h}px (<=64), no overflow`);
+    ck(g.exp === "false" && /Expand/.test(g.label) && g.tf !== "none" && g.h <= 80 && g.sw <= g.vw, `${w}px collapsed: aria-expanded false, label "${g.label}", arrow rotated (down), height ${g.h}px (<=80, top toolbar = transport row + status line), no overflow`);
     // playback while collapsed
-    await pg.click("#play"); await sleep(400);
+    await pg.click("#play-toggle"); await sleep(400);
     let sp = await pg.evaluate(() => !!document.querySelector(".sentence.speaking"));
     await pg.click("#next"); await sleep(400); const n1 = await pg.evaluate(() => [...document.querySelectorAll(".sentence")].findIndex((e) => e.classList.contains("speaking")));
     await pg.click("#next"); await sleep(400); const n2 = await pg.evaluate(() => [...document.querySelectorAll(".sentence")].findIndex((e) => e.classList.contains("speaking")));
     await pg.click("#prev"); await sleep(400); const n3 = await pg.evaluate(() => [...document.querySelectorAll(".sentence")].findIndex((e) => e.classList.contains("speaking")));
     ck(sp && n2 === n1 + 1 && n3 === n2 - 1, `${w}px collapsed: Play starts, Forward and Back move (${n1} -> ${n2} -> ${n3})`);
-    await pg.click("#pause"); await sleep(300); const pausedIdx = await pg.evaluate(() => [...document.querySelectorAll(".sentence")].findIndex((e) => e.classList.contains("speaking")));
-    await pg.click("#play"); await sleep(400); const resumedIdx = await pg.evaluate(() => [...document.querySelectorAll(".sentence")].findIndex((e) => e.classList.contains("speaking")));
+    await pg.click("#play-toggle"); await sleep(300); // toggle pauses while speaking
+    const pausedIdx = await pg.evaluate(() => [...document.querySelectorAll(".sentence")].findIndex((e) => e.classList.contains("speaking")));
+    await pg.click("#play-toggle"); await sleep(400); // toggle resumes while paused
+    const resumedIdx = await pg.evaluate(() => [...document.querySelectorAll(".sentence")].findIndex((e) => e.classList.contains("speaking")));
     ck(pausedIdx === n3 && resumedIdx === n3, `${w}px collapsed: Pause then Play resumes the same sentence (${pausedIdx}, ${resumedIdx})`);
     let bad = 0;
     for (let i = 0; i < 6; i++) { await pg.click("#next"); await sleep(400); for (let k = 0, last = -1; k < 15; k++) { const y = await pg.evaluate(() => scrollY); if (y === last) break; last = y; await sleep(150); }

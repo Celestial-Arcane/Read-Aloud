@@ -12,6 +12,7 @@
 
   var engine = null;
   var controlBar = null;
+  var barShadow = null; // shadow root of the in-page bar: style isolation from the host page
   var readBlocks = []; // leaf blocks of the last container extraction
   var sentenceEls = []; // sentence index -> source block element
   var highlightedEl = null;
@@ -246,20 +247,68 @@
     return window.RAText.normalizeExtractedText(text);
   }
 
+
+  /*
+   * Bar styles live inside the bar's own shadow root: page CSS cannot reach
+   * in, and bar styles cannot leak out. Token values mirror shared/tokens.css
+   * (keep in sync); light by default, dark under prefers-color-scheme.
+   */
+  var BAR_CSS = `
+:host {
+  color-scheme: light dark;
+  --font-sans: system-ui, sans-serif;
+  --bg-surface: #FFFFFF; --bg-surface-subtle: #ECF0F0; --bg-surface-hover: #E3E9E9;
+  --text-primary: #131A1B; --text-secondary: #4B585B;
+  --border-subtle: #DCE3E3; --focus-ring: #006E6E;
+  --radius-pill: 9999px; --dur-fast: 120ms; --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --shadow-float: 0 2px 10px rgba(15, 25, 25, 0.18);
+}
+@media (prefers-color-scheme: dark) {
+  :host {
+    --bg-surface: #171D1F; --bg-surface-subtle: #1D2426; --bg-surface-hover: #252E31;
+    --text-primary: #EDF2F2; --text-secondary: #A6B4B6;
+    --border-subtle: #263033; --focus-ring: #3AD1D1;
+    --shadow-float: 0 2px 10px rgba(0, 0, 0, 0.6);
+  }
+}
+@media (prefers-reduced-motion: reduce) { :host { --dur-fast: 0ms; } }
+.bar { display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:center; box-sizing:border-box;
+  background:var(--bg-surface); color:var(--text-primary); border-bottom:1px solid var(--border-subtle);
+  padding:6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+  font:13px/1.4 var(--font-sans); box-shadow:var(--shadow-float); }
+.bar button { background:var(--bg-surface-subtle); border:none; color:var(--text-primary); border-radius:var(--radius-pill);
+  padding:4px 10px; cursor:pointer; display:inline-flex; align-items:center; font:inherit;
+  transition:background-color var(--dur-fast) var(--ease-standard); }
+.bar button:hover { background:var(--bg-surface-hover); }
+.bar button:focus-visible, .bar select:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
+.bar .progress { min-width:56px; text-align:center; }
+.bar select { background:var(--bg-surface-subtle); color:var(--text-primary); border:none; border-radius:var(--radius-pill);
+  padding:4px 6px; font:12px var(--font-sans); max-width:120px; cursor:pointer; }
+.bar .collapse svg { transition:transform var(--dur-fast) var(--ease-standard); }
+.bar.collapsed .collapse svg { transform:rotate(180deg); }
+.bar.collapsed .lang { display:none; }
+`;
+
   function ensureControlBar() {
     if (controlBar) return controlBar;
     controlBar = document.createElement("div");
     controlBar.id = "readaloud-control-bar";
     controlBar.setAttribute("role", "toolbar");
     controlBar.setAttribute("aria-label", "ReadAloud playback controls");
+    // Host carries positioning only (inline, so page CSS can hardly move it).
+    // Everything visual lives in the shadow root (BAR_CSS), token-themed.
     controlBar.style.cssText = [
-      "position:fixed", "bottom:max(8px, env(safe-area-inset-bottom))", "right:8px", "z-index:2147483647",
-      "display:flex", "gap:6px", "align-items:center",
-      "background:#1f2430", "color:#fff", "border-radius:24px",
-      "padding:6px 10px", "font:13px/1.4 system-ui,sans-serif",
-      "flex-wrap:wrap", "justify-content:center", "box-sizing:border-box", "max-width:calc(100vw - 16px)",
-      "box-shadow:0 2px 10px rgba(0,0,0,.35)"
+      // Pinned top toolbar (his steering, matching the reader's collapsed toolbar):
+      // edge-to-edge at the very top of the page, no floating pill.
+      "position:fixed", "top:0", "left:0", "right:0", "z-index:2147483647", "display:block"
     ].join(";");
+    barShadow = controlBar.attachShadow({ mode: "open" });
+    var barStyle = document.createElement("style");
+    barStyle.textContent = BAR_CSS;
+    barShadow.appendChild(barStyle);
+    var bar = document.createElement("div");
+    bar.className = "bar";
+    barShadow.appendChild(bar);
 
     // Inline SVG icons: reliable in every environment, unlike Unicode glyphs.
     var ICONS = {
@@ -267,7 +316,8 @@
       pause: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
       stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>',
       prev: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="3" height="14" rx="1"/><polygon points="19 5 9.5 12 19 19"/></svg>',
-      next: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 5 14.5 12 5 19"/><rect x="16" y="5" width="3" height="14" rx="1"/></svg>'
+      next: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 5 14.5 12 5 19"/><rect x="16" y="5" width="3" height="14" rx="1"/></svg>',
+      chevron: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>'
     };
 
     function btn(icon, title, onClick) {
@@ -275,10 +325,8 @@
       b.innerHTML = ICONS[icon];
       b.title = title;
       b.setAttribute("aria-label", title);
-      b.style.cssText = "background:#3a4356;border:none;color:#fff;border-radius:14px;" +
-        "padding:4px 10px;cursor:pointer;display:inline-flex;align-items:center";
       b.addEventListener("click", onClick);
-      controlBar.appendChild(b);
+      bar.appendChild(b);
       return b;
     }
 
@@ -296,24 +344,40 @@
     });
     var label = document.createElement("span");
     label.id = "readaloud-progress";
+    label.className = "progress";
     label.setAttribute("aria-live", "polite");
-    label.style.cssText = "min-width:56px;text-align:center";
-    controlBar.appendChild(label);
+    bar.appendChild(label);
 
     // Visible language choice for page reading: English, Arabic or French. Changing it
     // switches to a voice for that language and continues from the current sentence;
     // with no voice for it, nothing changes and a notice says so.
     var langSel = document.createElement("select");
     langSel.id = "readaloud-lang";
+    langSel.className = "lang";
     langSel.title = "Reading language";
     langSel.setAttribute("aria-label", "Reading language");
-    langSel.style.cssText = "background:#3a4356;color:#fff;border:none;border-radius:14px;padding:4px 6px;font:12px system-ui,sans-serif;max-width:120px;cursor:pointer";
     [["en-US", "English"], ["ar-MA", "العربية"], ["fr-FR", "Français"]].forEach(function (o) {
       var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1]; langSel.appendChild(op);
     });
     langSel.value = currentLang;
     langSel.addEventListener("change", function () { changeLang(langSel.value, langSel); });
-    controlBar.appendChild(langSel);
+    bar.appendChild(langSel);
+
+    // Collapse: same contract as the reader player — collapsed shows ONLY the
+    // transport (play/pause, previous, next, stop) plus this expand arrow.
+    // View-local, not saved.
+    var barCollapsed = false;
+    var collapseBtn = btn("chevron", "Collapse the control bar", function () { setBarCollapsed(!barCollapsed); });
+    collapseBtn.classList.add("collapse");
+    collapseBtn.setAttribute("aria-expanded", "true");
+    function setBarCollapsed(on) {
+      barCollapsed = on;
+      // Collapsed keeps the progress text ("3 / 12") — the contract is transport + text.
+      bar.classList.toggle("collapsed", on);
+      collapseBtn.title = on ? "Expand the control bar" : "Collapse the control bar";
+      collapseBtn.setAttribute("aria-label", collapseBtn.title);
+      collapseBtn.setAttribute("aria-expanded", String(!on));
+    }
 
     controlBar.update = function (st) {
       label.textContent = st.total ? (st.index + 1) + " / " + st.total : "";
@@ -322,8 +386,8 @@
     document.documentElement.appendChild(controlBar);
     // Room at the very end of the page so the bar never sits on top of the last lines.
     if (padBefore === null) {
-      padBefore = document.documentElement.style.paddingBottom;
-      document.documentElement.style.paddingBottom = (controlBar.getBoundingClientRect().height + 24) + "px";
+      padBefore = document.documentElement.style.paddingTop;
+      document.documentElement.style.paddingTop = (controlBar.getBoundingClientRect().height + 12) + "px";
     }
     return controlBar;
   }
@@ -357,9 +421,10 @@
   }
 
   function removeControlBar() {
-    if (padBefore !== null) { document.documentElement.style.paddingBottom = padBefore; padBefore = null; }
+    if (padBefore !== null) { document.documentElement.style.paddingTop = padBefore; padBefore = null; }
     if (controlBar && controlBar.parentNode) controlBar.parentNode.removeChild(controlBar);
     controlBar = null;
+    barShadow = null;
   }
 
   /*
@@ -442,7 +507,7 @@
   function startReading(text, rate, cb, requestedLang, fromPoint) {
     var pick = resolveLang(text, requestedLang);
     currentLang = pick.lang;
-    var existingSel = document.getElementById("readaloud-lang"); if (existingSel) existingSel.value = currentLang;
+    var existingSel = barShadow && barShadow.getElementById("readaloud-lang"); if (existingSel) existingSel.value = currentLang;
     var sentences = window.RAText.splitIntoSentences(text);
     if (!sentences.length) { cb({ ok: false, reason: "no-text" }); return; }
     if (!engine) {

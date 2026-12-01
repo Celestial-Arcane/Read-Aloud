@@ -189,7 +189,7 @@ async function waitFor(desc, fn, timeoutMs) {
   console.log("LANGUAGE DEFAULT en-US; voice options:", usOpts.length, JSON.stringify(usOpts.slice(0, 3)));
   if (usOpts.some((t) => !/\(en[-_]US,/i.test(t) && !/^No voices|unavailable|^Choose a voice/.test(t))) throw new Error("non en-US voice listed under English (United States): " + JSON.stringify(usOpts.slice(0, 5)));
   if (usOpts.length === 1 && /^No voices/.test(usOpts[0])) {
-    await click("#play");
+    await click("#play-toggle");
     const blockedMsg = await waitFor("blocked playback explanation", () =>
       execute("return document.getElementById('progress').textContent").then((t) => /paused/.test(t) && t), 10000);
     console.log("NO en-US VOICE: playback blocked, no other-language fallback:", blockedMsg);
@@ -207,7 +207,7 @@ async function waitFor(desc, fn, timeoutMs) {
   // one, so none is auto-selected and Play is blocked with an explanation.
   const first = await execute("const v = document.getElementById('voice'); return {sel: v.options[v.selectedIndex].text, n: v.options.length}");
   if (!/^Choose a voice/.test(first.sel)) throw new Error("an online voice was auto-selected: " + first.sel);
-  await click("#play");
+  await click("#play-toggle");
   const needMsg = await waitFor("choose-a-voice message", () =>
     execute("return document.getElementById('progress').textContent").then((t) => /Choose a voice/.test(t) && t), 10000);
   console.log("NO USER CHOICE, ONLY ONLINE VOICES: nothing auto-selected, Play blocked:", needMsg);
@@ -218,7 +218,7 @@ async function waitFor(desc, fn, timeoutMs) {
   console.log("ONLINE VOICE DISCLOSURE SHOWN:", disclosure);
 
   // Real playback: trusted Play click, speaking state, then FULL completion.
-  await click("#play");
+  await click("#play-toggle");
   await waitFor("speaking state", async () => {
     const p = await execute("return document.getElementById('progress').textContent");
     return /speaking/.test(p) && p;
@@ -264,7 +264,7 @@ async function waitFor(desc, fn, timeoutMs) {
     p.dispatchEvent(new Event("input", { bubbles: true }));
     return true;
   `);
-  await click("#play");
+  await click("#play-toggle");
   await waitFor("pitch pass speaking", async () => {
     const p = await execute("return document.getElementById('progress').textContent");
     return /speaking/.test(p) && p;
@@ -290,17 +290,17 @@ async function waitFor(desc, fn, timeoutMs) {
   await click("#stop");
 
   // Pause/resume on a second pass.
-  await click("#play");
+  await click("#play-toggle");
   await waitFor("second pass speaking", async () => {
     const p = await execute("return document.getElementById('progress').textContent");
     return /speaking/.test(p) && p;
   }, 40000);
-  await click("#pause");
+  await click("#play-toggle");
   await waitFor("paused state", async () => {
     const p = await execute("return document.getElementById('progress').textContent");
     return /paused/.test(p) && p;
   }, 10000);
-  await click("#resume");
+  await click("#play-toggle");
   await waitFor("resumed state", async () => {
     const p = await execute("return document.getElementById('progress').textContent");
     return /speaking/.test(p) && p;
@@ -342,7 +342,7 @@ async function waitFor(desc, fn, timeoutMs) {
     if (await execute("return window.__pwned === true")) throw new Error("script from the HTML file ran in Firefox");
     if (await execute("return document.querySelectorAll('#text-view img, #text-view iframe, #text-view script, #text-view object, #text-view a').length")) throw new Error("markup inserted into the Firefox reader");
     tracker.close();
-    await click("#play");
+    await click("#play-toggle");
     await waitFor("HTML playback speaking", async () => {
       const p = await execute("return document.getElementById('progress').textContent");
       return /speaking/.test(p) && p;
@@ -386,7 +386,7 @@ async function waitFor(desc, fn, timeoutMs) {
     await shot("/tmp/ff-ocr-english.png");
     // Play the OCR'd text through real Firefox speech: it must start speaking
     // and run to the end of the recognised sentences.
-    await click("#play");
+    await click("#play-toggle");
     await waitFor("OCR playback speaking", async () => { const p = await execute("return document.getElementById('progress').textContent"); return /speaking/.test(p) && p; }, 20000);
     await waitFor("OCR playback finished", async () => { const p = await execute("return document.getElementById('progress').textContent"); return /idle/.test(p) && p; }, 60000);
     console.log("Firefox OCR playback: recognised English text spoken to the end through the real speech stack");
@@ -422,7 +422,7 @@ async function waitFor(desc, fn, timeoutMs) {
   const longSentenceCount = await waitFor("long PDF extracted", () =>
     execute("return document.querySelectorAll('#text-view .sentence').length").then((n) => n >= 2 && n), 30000);
   await execute("window.__texts = []; return true");
-  await click("#play");
+  await click("#play-toggle");
   const longDone = await waitFor("long fixture playback completion", async () => {
     const p = await execute("return document.getElementById('progress').textContent");
     return /idle/.test(p) && p;

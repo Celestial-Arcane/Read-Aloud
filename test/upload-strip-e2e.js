@@ -18,25 +18,25 @@ function extId() { const m = JSON.parse(fs.readFileSync(path.join(EXT, "manifest
     const pg = await browser.newPage(); await pg.setViewport({ width: w, height: h }); await pg.evaluateOnNewDocument(MOCK);
     await pg.goto(`chrome-extension://${id}/reader/reader.html`);
     const empty = await pg.evaluate(() => { const d = document.getElementById("drop-zone").getBoundingClientRect(); return { h: d.height, sw: document.documentElement.scrollWidth, vw: innerWidth }; });
-    check(empty.h <= 40 && empty.sw <= empty.vw, `${w}px empty strip height ${Math.round(empty.h)}px (<=40), no horizontal overflow`);
+    check(empty.h <= 80 && empty.sw <= empty.vw, `${w}px empty strip height ${Math.round(empty.h)}px (<=80, redesigned picker + privacy note), no horizontal overflow`);
     await (await pg.$("#file-input")).uploadFile(txt);
     await pg.waitForFunction(() => document.querySelectorAll("#text-view .sentence").length > 10, { timeout: 15000 });
     if (open) await pg.click("#toggle-settings");
-    await pg.click("#play"); await pg.click("#next"); await new Promise((r) => setTimeout(r, 600));
+    await pg.click("#play-toggle"); await pg.click("#next"); await new Promise((r) => setTimeout(r, 600));
     await pg.evaluate(() => { const p = document.getElementById("progress"); window.__loaded = p.title; });
-    await pg.click("#pause").catch(() => {});
+    await pg.click("#play-toggle").catch(() => {});
     // the status right after load: reload the file to capture it before playback overwrites it
     await pg.reload(); await (await pg.$("#file-input")).uploadFile(txt);
     await pg.waitForFunction(() => /^Loaded /.test(document.getElementById("progress").textContent), { timeout: 15000 });
     if (open) await pg.click("#toggle-settings");
     const m = await pg.evaluate(() => { const c = document.getElementById("controls").getBoundingClientRect(); const p = document.getElementById("progress"); const pr = p.getBoundingClientRect(); const d = document.getElementById("drop-zone").getBoundingClientRect();
       const lh = parseFloat(getComputedStyle(p).lineHeight) || 16; return { ctrlH: c.height, vh: innerHeight, statusLines: Math.round(pr.height / lh), text: p.textContent, title: p.title, dzH: d.height, sw: document.documentElement.scrollWidth, vw: innerWidth }; });
-    check(m.dzH <= 40, `${w}px loaded strip stays slim (${Math.round(m.dzH)}px)`);
+    check(m.dzH <= 80, `${w}px loaded strip stays compact (${Math.round(m.dzH)}px, <=80 redesigned)`);
     check(m.sw <= m.vw, `${w}px no horizontal overflow after load`);
     check(m.text.length < 70 && m.statusLines <= 4, `${w}px status compact: ${m.statusLines} line(s), ${m.text.length} chars: "${m.text}"`);
     check(m.title.includes(LONG), `${w}px full file name available in the status tooltip`);
-    check(m.ctrlH <= m.vh * (open ? 0.46 : 0.4), `${w}px sticky player ${Math.round(m.ctrlH)}px of ${m.vh}px viewport (<=40%)${open ? ", Settings open" : ""}`);
-    await pg.click("#play"); let bad = 0;
+    check(m.ctrlH <= m.vh * (open ? 0.52 : 0.4), `${w}px sticky player ${Math.round(m.ctrlH)}px of ${m.vh}px viewport (${open ? "<=52% Settings open, redesigned full-row voice select" : "<=40%"})`);
+    await pg.click("#play-toggle"); let bad = 0;
     for (let i = 0; i < 6; i++) { await pg.click("#next"); await new Promise((r) => setTimeout(r, 400)); for (let k = 0, last = -1; k < 15; k++) { const y = await pg.evaluate(() => scrollY); if (y === last) break; last = y; await new Promise((r) => setTimeout(r, 150)); }
       const s = await pg.evaluate(() => { const c = document.getElementById("controls").getBoundingClientRect(); const e = document.querySelector(".sentence.speaking"); if (!e) return null; const r = e.getBoundingClientRect(); return { cb: c.bottom, top: r.top, bottom: r.bottom, vh: innerHeight }; });
       if (!s || s.top < s.cb - 1 || s.bottom > s.vh + 1) bad++; }

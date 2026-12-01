@@ -18,7 +18,7 @@ function extId() { const m = JSON.parse(fs.readFileSync(path.join(EXT, "manifest
     await (await pg.$("#file-input")).uploadFile(txt);
     await pg.waitForFunction(() => document.querySelectorAll("#text-view .sentence").length > 10, { timeout: 15000 });
     if (open) await pg.click("#toggle-settings");
-    await pg.click("#play"); let bad = 0, checks = 0;
+    await pg.click("#play-toggle"); let bad = 0, checks = 0;
     for (let i = 0; i < 40; i++) {
       await pg.click("#next"); await new Promise((r) => setTimeout(r, 300)); for (let k = 0, last = -1; k < 15; k++) { const y = await pg.evaluate(() => scrollY); if (y === last) break; last = y; await new Promise((r) => setTimeout(r, 150)); }
       const m = await pg.evaluate(() => { const c = document.getElementById("controls").getBoundingClientRect(); const e = document.querySelector(".sentence.speaking"); if (!e) return null; const r = e.getBoundingClientRect(); return { cb: c.bottom, top: r.top, bottom: r.bottom, vh: innerHeight }; });

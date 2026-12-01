@@ -18,7 +18,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));let fail=0;const ck=(c,m)=>{con
   let s=await st();ck(s.dir==="rtl"&&s.n===6,`@${w}: rtl document, 6 sentences (innerWidth ${s.iw}, scrollWidth ${s.sw})`);
   await pg.select("#language","ar").catch(()=>{});await sleep(800);
   const note=await pg.evaluate(()=>document.getElementById("progress").textContent);const rm=/resumed at (\d+) of/.exec(note);const want=rm?String(+rm[1]-1):"0";
-  await pg.click("#play");await sleep(1500);s=await st();ck(s.sp.join()===want,`@${w}: Play highlights sentence ${+want+1} (${rm?"the reader resumed a saved position for this file: "+note.slice(0,60):"fresh file"}; speaking idx ${s.sp.join()||"none"})`);
+  await pg.click("#play-toggle");await sleep(1500);s=await st();ck(s.sp.join()===want,`@${w}: Play highlights sentence ${+want+1} (${rm?"the reader resumed a saved position for this file: "+note.slice(0,60):"fresh file"}; speaking idx ${s.sp.join()||"none"})`);
   await pg.click("#text-view .sentence:nth-child(3)");await sleep(1500);s=await st();
   ck(s.sp.join()==="2",`@${w}: click sentence 3 moves highlight to it (speaking idx ${s.sp.join()||"none"})`);
   ck(!!s.last&&s.last.trim()===s.txt[2],`@${w}: text given to the mock engine is sentence 3 (${s.last?s.last.slice(0,20):"none"})`);

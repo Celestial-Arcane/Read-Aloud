@@ -33,28 +33,30 @@ const para = "The harbour festival starts on Friday evening. Everyone is welcome
     }, `127.0.0.1:${port}/${route || ""}`, voices);
     return { p, resp };
   }
+  const selLang = (p, v) => p.evaluate((l) => { const s = document.getElementById("readaloud-control-bar").shadowRoot.getElementById("readaloud-lang"); s.value = l; s.dispatchEvent(new Event("change", { bubbles: true })); }, v);
+  const langVal = (p) => p.evaluate(() => document.getElementById("readaloud-control-bar").shadowRoot.getElementById("readaloud-lang").value);
   for (const [w, h] of [[360, 640], [320, 568], [1024, 768]]) {
     const { p, resp } = await run(w, h, [V("Eng", "en-US"), V("Fra", "fr-FR")]);
     chk(resp && resp.ok && resp.lang === "en-US", `${w}: no language sent -> reads in English (${resp && resp.lang})`);
     await p.waitForSelector("#readaloud-control-bar"); await new Promise((r) => setTimeout(r, 400));
-    const m = await p.evaluate(() => { const b = document.getElementById("readaloud-control-bar").getBoundingClientRect(), s = document.getElementById("readaloud-lang"); const sr = s.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, bt: b.bottom, vw: innerWidth, vh: innerHeight, sel: s.value, sw: sr.width, sh: sr.height }; });
+    const m = await p.evaluate(() => { const b = document.getElementById("readaloud-control-bar").getBoundingClientRect(), s = document.getElementById("readaloud-control-bar").shadowRoot.getElementById("readaloud-lang"); const sr = s.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, bt: b.bottom, vw: innerWidth, vh: innerHeight, sel: s.value, sw: sr.width, sh: sr.height }; });
     chk(m.l >= 0 && m.r <= m.vw + 0.5 && m.bt <= m.vh + 0.5 && m.t >= 0, `${w}: bar fully inside viewport ${JSON.stringify(m)}`);
     chk(m.sel === "en-US" && m.sw > 30 && m.sh > 10, `${w}: language selector visible, English selected`);
     if (w === 360) {
       await p.screenshot({ path: path.join(process.env.OUT || os.tmpdir(), "website-bar-360.png") });
-      await p.select("#readaloud-lang", "fr-FR"); await new Promise((r) => setTimeout(r, 500));
-      chk((await p.$eval("#readaloud-lang", (s) => s.value)) === "fr-FR", "switch to French accepted (voice exists)");
-      await p.select("#readaloud-lang", "ar-MA"); await new Promise((r) => setTimeout(r, 500));
-      chk((await p.$eval("#readaloud-lang", (s) => s.value)) === "fr-FR", "Arabic refused (no Arabic voice): selection stays French");
+      await selLang(p, "fr-FR"); await new Promise((r) => setTimeout(r, 500));
+      chk((await langVal(p)) === "fr-FR", "switch to French accepted (voice exists)");
+      await selLang(p, "ar-MA"); await new Promise((r) => setTimeout(r, 500));
+      chk((await langVal(p)) === "fr-FR", "Arabic refused (no Arabic voice): selection stays French");
       chk(await p.evaluate(() => [...document.querySelectorAll("[role=status]")].some((e) => /(No voice for|Only online voices are available for) Arabic/.test(e.textContent))), "notice says no Arabic voice");
       await p.screenshot({ path: path.join(process.env.OUT || os.tmpdir(), "website-bar-360-notice.png") });
       // Dispatch assertions (mock speech records the utterance's lang and voice; NOT audible voice proof).
       const log = () => p.evaluate(() => [...document.querySelectorAll("#__mock_speech_log span")].map((e) => ({ t: e.textContent, l: e.dataset.lang, v: e.dataset.voice })));
       const L0 = await log(); const n0 = L0.length;
-      await p.select("#readaloud-lang", "ar-MA"); await new Promise((r) => setTimeout(r, 400));
+      await selLang(p, "ar-MA"); await new Promise((r) => setTimeout(r, 400));
       chk((await log()).length === n0, "rejected Arabic: no new utterance dispatched");
       chk((await log()).every((u, i) => i < L0.findIndex((x) => x.l === "fr-FR") || true) && !(await log()).some((u) => /ar|Ara/.test(u.l + u.v)), "no utterance ever used Arabic lang/voice");
-      await p.select("#readaloud-lang", "en-US"); await new Promise((r) => setTimeout(r, 500));
+      await selLang(p, "en-US"); await new Promise((r) => setTimeout(r, 500));
       const L1 = await log(); const last = L1[L1.length - 1];
       chk(last.l === "en-US" && last.v === "Eng", `after switching to English: utterance lang=${last.l} voice=${last.v}`);
       chk(L1.slice(n0).length >= 1 && L1.slice(n0)[0].t === L0[n0 - 1].t, "language switch continues from the same sentence (first new utterance = last pre-switch sentence)");
@@ -67,10 +69,10 @@ const para = "The harbour festival starts on Friday evening. Everyone is welcome
     const { p } = await run(360, 640, [V("Eng", "en-US")], "long");
     await p.waitForSelector("#readaloud-control-bar"); await new Promise((r) => setTimeout(r, 300));
     await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); await new Promise((r) => setTimeout(r, 300));
-    const g = await p.evaluate(() => { const ps = document.querySelectorAll("article p"); const lastP = ps[ps.length - 1].getBoundingClientRect(); const bar = document.getElementById("readaloud-control-bar").getBoundingClientRect(); return { lastBottom: lastP.bottom, barTop: bar.top }; });
-    chk(g.lastBottom <= g.barTop, `document end: last paragraph above the bar ${JSON.stringify(g)}`);
+    const g = await p.evaluate(() => { const ps = document.querySelectorAll("article p"); const lastP = ps[ps.length - 1].getBoundingClientRect(); const bar = document.getElementById("readaloud-control-bar").getBoundingClientRect(); return { lastTop: lastP.top, barBottom: bar.bottom }; });
+    chk(g.lastTop >= g.barBottom, `document end (top-pinned bar): last paragraph fully below the bar ${JSON.stringify(g)}`);
     await p.screenshot({ path: path.join(process.env.OUT || os.tmpdir(), "website-bar-docend.png") });
-    await p.evaluate(() => document.getElementById("readaloud-control-bar").querySelector("button[aria-label=Stop]").click()); await new Promise((r) => setTimeout(r, 300));
+    await p.evaluate(() => document.getElementById("readaloud-control-bar").shadowRoot.querySelector("button[aria-label=Stop]").click()); await new Promise((r) => setTimeout(r, 300));
     chk(await p.evaluate(() => document.documentElement.style.paddingBottom === ""), "padding removed after Stop");
   }
   {
@@ -80,7 +82,7 @@ const para = "The harbour festival starts on Friday evening. Everyone is welcome
     // The content script lives in the extension's isolated world, so the speak hook is installed there too.
     const tabUrl = `127.0.0.1:${port}/`;
     await ext.evaluate(async (url) => { const tab = (await chrome.tabs.query({})).reverse().find((t) => (t.url || "").includes(url)); await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => { window.__log = []; const sp = speechSynthesis.speak.bind(speechSynthesis); speechSynthesis.speak = (u) => { window.__log.push({ voice: u.voice && u.voice.name, notice: [...document.querySelectorAll("[role=status]")].some((e) => /online voice/.test(e.textContent)) }); return sp(u); }; } }); }, tabUrl);
-    await p.select("#readaloud-lang", "fr-FR"); await new Promise((r) => setTimeout(r, 600));
+    await selLang(p, "fr-FR"); await new Promise((r) => setTimeout(r, 600));
     const log = await ext.evaluate(async (url) => { const tab = (await chrome.tabs.query({})).reverse().find((t) => (t.url || "").includes(url)); return (await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.__log })) [0].result; }, tabUrl);
     const first = log.find((e) => e.voice === "FraOnline");
     chk(!!first && first.notice === true, `online fallback: notice present before first online-voice utterance is dispatched (mock speech, dispatch only; provider transmission not observable) ${JSON.stringify(log.slice(0, 3))}`);
@@ -90,7 +92,7 @@ const para = "The harbour festival starts on Friday evening. Everyone is welcome
     chk(resp && resp.ok && resp.sentences >= 2, `nested boxes: page read (${resp && resp.sentences} sentences)`);
     await p.waitForSelector("#readaloud-control-bar"); await new Promise((r) => setTimeout(r, 300));
     await p.screenshot({ path: path.join(process.env.OUT || os.tmpdir(), "website-bar-nested.png") });
-    for (let i = 0; i < 6; i++) { await p.evaluate((i) => { const b = document.getElementById("readaloud-control-bar"); const s = b.querySelector("#readaloud-lang"); s.value = i % 2 ? "en-US" : "fr-FR"; s.dispatchEvent(new Event("change", { bubbles: true })); const pb = b.querySelector("button[aria-label=Pause]") || b.querySelector("button[aria-label=Play]"); if (pb) pb.click(); }, i); }
+    for (let i = 0; i < 6; i++) { await p.evaluate((i) => { const b = document.getElementById("readaloud-control-bar"); const s = b.shadowRoot.querySelector("#readaloud-lang"); s.value = i % 2 ? "en-US" : "fr-FR"; s.dispatchEvent(new Event("change", { bubbles: true })); const pb = b.shadowRoot.querySelector("button[aria-label=Pause]") || b.shadowRoot.querySelector("button[aria-label=Play]"); if (pb) pb.click(); }, i); }
     await new Promise((r) => setTimeout(r, 500));
     const m = await p.evaluate(() => { const b = document.getElementById("readaloud-control-bar"); return { bars: document.querySelectorAll("#readaloud-control-bar").length, ok: !!b && b.getBoundingClientRect().right <= innerWidth + 0.5 }; });
     chk(m.bars === 1 && m.ok, `rapid language/pause toggling: one bar, inside viewport ${JSON.stringify(m)}`);

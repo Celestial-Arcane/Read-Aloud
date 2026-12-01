@@ -36,7 +36,7 @@ const btn=(pg,txt)=>pg.evaluate(t=>{const b=[...document.querySelectorAll("#pipe
   for(const [w,h] of [[390,700],[320,568]]){
    const pg=await browser.newPage();await pg.setViewport({width:w,height:h});await pg.evaluateOnNewDocument(MOCK);await pg.goto(`chrome-extension://${id}/reader/reader.html`);await sleep(800);
    await (await pg.$("#file-input")).uploadFile(fix);await pg.waitForFunction(()=>document.querySelectorAll("#text-view .sentence").length>=3,{timeout:20000});await sleep(500);
-   await pg.click("#play");await sleep(1500);
+   await pg.click("#play-toggle");await sleep(1500);
    const sp=await pg.evaluate(()=>[...document.querySelectorAll("#text-view .sentence")].findIndex(e=>e.classList.contains("speaking")));chk(sp>=0,`@${w}: playing (mock speech), speaking sentence idx ${sp}`);
    await snap(pg,"playing",w);await pg.click("#stop").catch(()=>{});await pg.close();
   }

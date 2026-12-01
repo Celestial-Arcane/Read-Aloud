@@ -4,30 +4,34 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ReadAloud — PDF &amp; text reader</title>
+  <link rel="stylesheet" href="../shared/tokens.css">
   <link rel="stylesheet" href="reader.css">
 </head>
 <body>
   <header>
-    <h1><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2f6fed" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg> ReadAloud reader</h1>
+    <h1><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg> ReadAloud reader</h1>
   </header>
 
   <section id="drop-zone" tabindex="0">
-    <p><strong><span class="dz-long">Drop a .pdf, .txt or .html file here</span><span class="dz-short">Drop a file here</span></strong> or</p>
-    <input id="file-input" type="file" accept=".pdf,.txt,.html,.htm,text/plain,text/html,application/pdf">
+    <span class="dz-badge" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13V3"/><polyline points="6 7 10 3 14 7"/><path d="M3 13v2.5A1.5 1.5 0 0 0 4.5 17h11a1.5 1.5 0 0 0 1.5-1.5V13"/></svg></span>
+    <p class="dz-text"><strong><span class="dz-long">Drop a PDF or text file to start reading</span><span class="dz-short">Drop a file here</span></strong>
+    <span class="dz-sub">Supports .pdf, .txt and .html — or</span></p>
+    <input id="file-input" class="sr-only" type="file" accept=".pdf,.txt,.html,.htm,text/plain,text/html,application/pdf">
+    <label for="file-input" class="dz-choose">Choose file…</label>
   </section>
-  <p class="hint reader-hint">Open a PDF, an HTML file or a plain-text file and listen to it. Text extraction and saved data stay on your device. Voices marked "local" speak without sending text anywhere; voices marked "online" are provided by your browser or OS vendor and may send the spoken text to that provider.</p>
+  <p class="privacy-callout"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 1.7 3.3 4.3v4.2c0 4.3 2.8 8 6.7 9.8 3.9-1.8 6.7-5.5 6.7-9.8V4.3L10 1.7z"/><polyline points="7 9.7 9.2 11.9 13.2 7.4"/></svg> <span>Voices marked "local" speak offline on your device. Voices marked "online" are provided by your browser or OS vendor and may send the spoken text to that provider. Text extraction and saved data stay on your device.</span></p>
 
   <section id="controls" hidden>
     <div class="row transport">
-      <button id="play" class="primary" title="Start reading (Space)"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px"><polygon points="7 4 20 12 7 20"/></svg> Play</button>
-      <button id="pause" title="Pause (Space)"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg> Pause</button>
-      <button id="resume" title="Resume (Space)"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px"><polygon points="7 4 20 12 7 20"/></svg> Resume</button>
-      <button id="stop" title="Stop (Esc)"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg> Stop</button>
-      <button id="prev" title="Previous sentence (Left arrow)"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px"><rect x="5" y="5" width="3" height="14" rx="1"/><polygon points="19 5 9.5 12 19 19"/></svg> Prev</button>
-      <button id="next" title="Next sentence (Right arrow)"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px"><polygon points="5 5 14.5 12 5 19"/><rect x="16" y="5" width="3" height="14" rx="1"/></svg> Next</button>
-      <button id="toggle-collapse" class="collapse-toggle" type="button" aria-expanded="true" aria-controls="controls" title="Collapse the player" aria-label="Collapse the player"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
+      <button id="play-toggle" class="primary" data-mode="play" title="Start reading (Space)" aria-label="Start reading (Space)"><svg class="ic-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="7 4 20 12 7 20"/></svg><svg class="ic-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg> <span class="tg-label">Play</span></button>
+      <button id="prev" title="Previous sentence (Left arrow)" aria-label="Previous sentence (Left arrow)"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="3" height="14" rx="1"/><polygon points="19 5 9.5 12 19 19"/></svg> <span class="tb-label">Prev</span></button>
+      <button id="next" title="Next sentence (Right arrow)" aria-label="Next sentence (Right arrow)"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="5 5 14.5 12 5 19"/><rect x="16" y="5" width="3" height="14" rx="1"/></svg> <span class="tb-label">Next</span></button>
+      <button id="stop" title="Stop (Esc)" aria-label="Stop (Esc)" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg> <span class="tb-label">Stop</span></button>
+      <button id="toggle-collapse" class="collapse-toggle" type="button" aria-expanded="true" aria-controls="controls" title="Collapse the player" aria-label="Collapse the player"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg></button>
     </div>
     <div class="row sliders" id="settings-row">
+      <label class="voice-row">Voice
+        <select id="voice"><option value="">Loading voices…</option></select></label>
       <label class="lang">Language
         <select id="language" title="Voice language">
           <option value="en-US" selected>English (United States)</option>
@@ -35,18 +39,16 @@
           <option value="ar-MA">Arabic (Morocco)</option>
           <option value="fr-FR">French (France)</option>
         </select></label>
-      <label>Speed <span id="rate-value">1.0×</span>
+      <label>Speed <span id="rate-value" class="val-pill">1.0×</span>
         <input id="rate" type="range" min="0.5" max="2" step="0.1" value="1"></label>
-      <label>Pitch <span id="pitch-value">1.0</span>
+      <label>Pitch <span id="pitch-value" class="val-pill">1.0</span>
         <input id="pitch" type="range" min="0.5" max="2" step="0.1" value="1"></label>
-      <label>Voice
-        <select id="voice"><option value="">Loading voices…</option></select></label>
       <p id="voice-notice" class="hint" hidden></p>
     </div>
     <div id="progress-bar" role="progressbar" aria-label="Reading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
     <div class="statusline"><p id="progress" role="status"></p>
       <span class="tools-right"><button id="toggle-settings" class="settings-toggle" aria-expanded="false" aria-controls="settings-row">Settings</button><span class="textsize" role="group" aria-label="Text size"><button id="size-down" title="Smaller text" aria-label="Smaller text">A&minus;</button><button id="size-up" title="Larger text" aria-label="Larger text">A+</button></span></span></div>
-    <button id="cancel-ocr" hidden>Cancel text recognition</button>
+    <button id="cancel-ocr" class="destructive" hidden>Cancel text recognition</button>
     <p id="shortcuts-hint" class="hint">Shortcuts: Space = play/pause, &larr; &rarr; = previous/next sentence, Esc = stop. Select any sentence to read from it.</p>
   </section>
 

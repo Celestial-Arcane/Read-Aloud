@@ -27,7 +27,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ck(m.tw <= m.tcw + 1, `text box does not overflow with the 90-char token (scrollWidth ${m.tw}, clientWidth ${m.tcw})`);
   console.log("  info spans", JSON.stringify(await pg.evaluate(() => [...document.querySelectorAll("#text-view .sentence")].map((e) => [e.textContent.length, e.className]))), await pg.evaluate(() => document.getElementById("progress").textContent));
   ck(m.n === 1, `the text is ONE sentence of ${m.len} chars (the splitter does not break before a lowercase word such as "https"; existing behaviour) (${m.n} sentence)`);
-  await pg.click("#play"); await sleep(1800);
+  await pg.click("#play-toggle"); await sleep(1800);
   const g = await pg.evaluate(() => { const c = document.getElementById("controls").getBoundingClientRect(); const sp = document.querySelector("#text-view .sentence.speaking"); const r = sp && sp.getBoundingClientRect(); return { ctlBottom: Math.round(c.bottom), top: r && Math.round(r.top), bottom: r && Math.round(r.bottom), h: r && Math.round(r.height), vh: innerHeight, spoken: window.__mockSpeech.spoken.slice() }; });
   ck(g.top !== null, `a sentence is highlighted while playing (height ${g.h} px)`);
   await pg.screenshot({ path: path.join(process.env.RA_OUT || "/tmp", "ls-320.png") });

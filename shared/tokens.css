@@ -1,0 +1,122 @@
+/* ReadAloud design tokens — single source of truth (Phase 2 design system v1).
+   Pure CSS custom properties, no build step, no dependencies.
+   Light + dark via prefers-color-scheme. Contrast ratios verified (WCAG 2.x). */
+:root {
+  color-scheme: light dark;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Typography scale */
+  --type-title-lg: 600 1.125rem/1.33 var(--font-sans);
+  --type-title-sm: 600 0.9375rem/1.33 var(--font-sans);
+  --type-section: 600 0.6875rem/1.45 var(--font-sans);
+  --type-body: 400 0.875rem/1.43 var(--font-sans);
+  --type-ui-label: 500 0.8125rem/1.38 var(--font-sans);
+  --type-caption: 400 0.75rem/1.33 var(--font-sans);
+
+  /* Spacing (4px base) */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-8: 32px;
+
+  /* Radii */
+  --radius-xs: 4px; --radius-sm: 6px; --radius-md: 10px; --radius-lg: 14px; --radius-pill: 9999px;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms; --dur-normal: 180ms;
+
+  /* Icons */
+  --icon-sm: 14px; --icon-md: 16px; --icon-lg: 20px;
+
+  /* Reading measure */
+  --measure-reading: 68ch;
+
+  /* Color: light theme */
+  --bg-canvas: #F4F6F6;
+  --bg-surface: #FFFFFF;
+  --bg-surface-elevated: #FFFFFF;
+  --bg-surface-subtle: #ECF0F0;
+  --bg-surface-hover: #E3E9E9;
+  --bg-surface-active: #D7E0E0;
+  --text-primary: #131A1B;
+  --text-secondary: #4B585B;
+  --text-muted: #637073;
+  --text-on-accent: #FFFFFF;
+  --accent-fill: #008080;
+  --accent-fill-hover: #006B6B;
+  --accent-fill-active: #005757;
+  --accent-fg: #006E6E;
+  --accent-subtle: #E6F3F3;
+  --accent-subtle-hover: #D5EAEA;
+  --border-subtle: #DCE3E3;
+  --border-control: #839294;
+  --border-strong: #5F6E70;
+  --focus-ring: #006E6E;
+  --focus-ring-offset: #FFFFFF;
+  --mark-bg: #D4ECEC;
+  --mark-border: #008080;
+  --mark-text: #0C1F1F;
+  --status-success-fg: #146C43;
+  --status-success-bg: #E6F4EC;
+  --status-success-border: #9ED4B4;
+  --status-warning-fg: #8A5300;
+  --status-warning-bg: #FEF5E6;
+  --status-warning-border: #F0CA86;
+  --status-error-fg: #B42318;
+  --status-error-fill: #C93025;
+  --status-error-fill-hover: #A8241B;
+  --status-error-bg: #FEECEB;
+  --status-error-border: #F3B1AC;
+  --shadow-sm: 0 1px 2px rgba(15, 25, 25, 0.06);
+  --shadow-md: 0 4px 12px rgba(15, 25, 25, 0.08), 0 1px 3px rgba(15, 25, 25, 0.05);
+  --shadow-float: 0 8px 24px rgba(15, 25, 25, 0.14), 0 2px 6px rgba(15, 25, 25, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-canvas: #101415;
+    --bg-surface: #171D1F;
+    --bg-surface-elevated: #1F2729;
+    --bg-surface-subtle: #1D2426;
+    --bg-surface-hover: #252E31;
+    --bg-surface-active: #2D383B;
+    --text-primary: #EDF2F2;
+    --text-secondary: #A6B4B6;
+    --text-muted: #829194;
+    --accent-fill-hover: #006E6E;
+    --accent-fill-active: #005959;
+    --accent-fg: #2DB5B5;
+    --accent-subtle: #132E2F;
+    --accent-subtle-hover: #193D3E;
+    --border-subtle: #263033;
+    --border-control: #4D5D61;
+    --border-strong: #6E8085;
+    --focus-ring: #3AD1D1;
+    --focus-ring-offset: #171D1F;
+    --mark-bg: #163839;
+    --mark-border: #2DB5B5;
+    --mark-text: #EDF5F5;
+    --status-success-fg: #4ADE80;
+    --status-success-bg: #12281D;
+    --status-success-border: #23533A;
+    --status-warning-fg: #F5B841;
+    --status-warning-bg: #2A2110;
+    --status-warning-border: #5E481C;
+    --status-error-fg: #F87171;
+    --status-error-fill: #D9382E;
+    --status-error-fill-hover: #B82B22;
+    --status-error-bg: #2D1617;
+    --status-error-border: #6B2829;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 0ms; --dur-normal: 0ms; }
+}
+
+/* Visually hidden but focusable-assistive utility */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}

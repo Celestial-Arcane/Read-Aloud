@@ -95,7 +95,7 @@ function extId(dir) {
     await new Promise((r) => setTimeout(r, 6000));
     const after = await reader.evaluate(() => ({ n: document.querySelectorAll("#text-view .sentence").length, p: document.getElementById("progress").textContent, hidden: document.getElementById("cancel-ocr").hidden }));
     assert.strictEqual(after.n, 0); assert.ok(/cancelled/.test(after.p)); assert.ok(after.hidden);
-    await reader.evaluate(() => document.getElementById("play").click());
+    await reader.evaluate(() => document.getElementById("play-toggle").click());
     await new Promise((r) => setTimeout(r, 300));
     assert.ok(/cancelled/.test(await reader.evaluate(() => document.getElementById("progress").textContent)), "Play after cancel does not replay anything");
 

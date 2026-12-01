@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <title>ReadAloud</title>
+  <link rel="stylesheet" href="../shared/tokens.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -26,15 +27,15 @@
 
   <section class="group">
     <h2>Files</h2>
-    <button id="open-reader" class="primary"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg> Open PDF / text reader</button>
+    <button id="open-reader" class="secondary"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg> Open PDF / text reader</button>
   </section>
 
   <section class="group playback">
     <h2>Playback</h2>
     <div class="row">
-      <button id="pause">⏸ Pause</button>
-      <button id="resume">▶ Resume</button>
-      <button id="stop">⏹ Stop</button>
+      <button id="pause"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg> Pause</button>
+      <button id="resume"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="7 4 20 12 7 20"/></svg> Resume</button>
+      <button id="stop"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg> Stop</button>
     </div>
     <label class="rate">
       Speed <span id="rate-value">1.0×</span>
@@ -43,7 +44,7 @@
   </section>
 
   <section class="group quiet">
-    <button id="clear-data" title="Delete saved voice, speed, pitch and reading positions from this device">Clear saved data</button>
+    <button id="clear-data" class="destructive" title="Delete saved voice, speed, pitch and reading positions from this device"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5h15"/><path d="M8 5V3.3A1.3 1.3 0 0 1 9.3 2h1.4A1.3 1.3 0 0 1 12 3.3V5"/><path d="M4 5l.8 11.2A1.7 1.7 0 0 0 6.5 17.8h7a1.7 1.7 0 0 0 1.7-1.6L16 5"/></svg> Clear saved data</button>
   </section>
 
   <p id="status" role="status"></p>

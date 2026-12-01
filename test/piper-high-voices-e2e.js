@@ -59,14 +59,14 @@ let fail=0; const chk=(c,m)=>{console.log(c?"  ok:":"  FAIL:",m); if(!c) fail++;
   chk(reqs.length>0&&reqs.filter(u=>/^https:\/\/huggingface\.co\//.test(u)).every(u=>u.includes(REV))&&reqs.some(u=>/resolve\/[0-9a-f]{40}\/.*\.onnx$/.test(u)),id+" every Hugging Face request used the pinned revision ("+reqs.length+" requests)");
   console.log("  info requests:",JSON.stringify(reqs.map(u=>u.replace(/\?.*/,"").slice(0,150))));
   // long reading: all 10 sentences in order
-  await pg.click("#play"); let seen=[],last=-1,tL=Date.now(),gaps=[],t1=Date.now(),lastT=Date.now();
+  await pg.click("#play-toggle"); let seen=[],last=-1,tL=Date.now(),gaps=[],t1=Date.now(),lastT=Date.now();
   while(Date.now()-t1<300000){ const i=await pg.evaluate(()=>[...document.querySelectorAll("#text-view .sentence")].findIndex(e=>e.classList.contains("speaking"))); if(i!==last&&i>=0){ if(i===4){ await sleep(400); const g=await pg.evaluate(()=>{const c=document.getElementById("controls").getBoundingClientRect().bottom; const a=document.querySelector("#text-view .sentence.speaking").getBoundingClientRect(); return {ctlBottom:Math.round(c),top:Math.round(a.top),bottom:Math.round(a.bottom),vh:innerHeight};}); chk(g.top>=g.ctlBottom-1&&g.bottom<=g.vh,id+" active sentence 4 visible below the sticky controls while Piper plays: "+JSON.stringify(g)); await pg.screenshot({path:OUT+"/"+id+"-playing-"+(process.env.RA_W||390)+".png"}); } if(last>=0) gaps.push(Date.now()-lastT); lastT=Date.now(); seen.push(i); last=i; } if(last>=9&&!(await pg.evaluate(()=>speechSynthesis.speaking))) break; await sleep(250); }
   chk(seen.join(",")==="0,1,2,3,4,5,6,7,8,9",id+" long read reached every sentence in order ("+seen.join(",")+"), "+Math.round((Date.now()-t1)/1000)+" s, per-sentence ms "+gaps.join("/"));
   await pg.click("#stop").catch(()=>{}); await browser.close(); await new Promise(r=>srv.close(r));
   // P. persistence + offline cache
   ({browser,pg}=await launch(true)); await pick(pg,V.name); await sleep(2500); let np=await note(pg);
   chk(/is stored in this extension/.test(np)&&reqs.length===0,id+" after restart, network blocked: stored copy recognised by size+sha, no request: "+np.slice(0,90));
-  await pg.click("#play"); try{ await pg.waitForFunction(()=>speechSynthesis.speaking,{timeout:90000}); chk(true,id+" speaks offline from the stored copy (headless, not by ear)"); }catch(e){ chk(false,id+" offline speak: "+(await note(pg)).slice(0,100)); }
+  await pg.click("#play-toggle"); try{ await pg.waitForFunction(()=>speechSynthesis.speaking,{timeout:90000}); chk(true,id+" speaks offline from the stored copy (headless, not by ear)"); }catch(e){ chk(false,id+" offline speak: "+(await note(pg)).slice(0,100)); }
   chk(reqs.length===0,id+" offline play made no Hugging Face request");
   await browser.close();
   // X. corrupted stored copy of the right size: refused, not refetched
@@ -74,7 +74,7 @@ let fail=0; const chk=(c,m)=>{console.log(c?"  ok:":"  FAIL:",m); if(!c) fail++;
   await pg.evaluate(async(n,sz)=>{const h=await (await navigator.storage.getDirectory()).getDirectoryHandle("piper"); const fh=await h.getFileHandle(n); const w=await fh.createWritable(); const b=new Uint8Array(1048576); let left=sz; while(left>0){const k=Math.min(left,b.length); await w.write(b.subarray(0,k)); left-=k;} await w.close();},id+".onnx",V.size);
   await browser.close(); ({browser,pg}=await launch(true)); await pick(pg,V.name); await sleep(4000); let nx=await note(pg);
   chk(/does not match the expected file/.test(nx)&&reqs.length===0,id+" same-size zero-filled copy refused, no refetch: "+nx.slice(0,110));
-  await pg.click("#play"); await sleep(4000); chk(!(await pg.evaluate(()=>speechSynthesis.speaking))&&reqs.length===0,id+" Play with corrupted copy does not speak and fetches nothing");
+  await pg.click("#play-toggle"); await sleep(4000); chk(!(await pg.evaluate(()=>speechSynthesis.speaking))&&reqs.length===0,id+" Play with corrupted copy does not speak and fetches nothing");
   await browser.close(); fs.rmSync(UD,{recursive:true,force:true}); fs.mkdirSync(UD,{recursive:true});
  }
  console.log(fail?"HIGH VOICES E2E FAIL ("+fail+")":"HIGH VOICES E2E PASS"); process.exit(fail?1:0);

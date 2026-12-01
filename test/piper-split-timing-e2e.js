@@ -22,7 +22,7 @@ const TXT=["The meeting opened quietly.","When the committee met on Tuesday to r
  const nt=()=>pg.evaluate(()=>{const n=document.getElementById("piper-note"); return n&&!n.hidden?n.textContent:"";});
  if(!/is loaded|is stored/.test(await nt())){ await pg.evaluate(()=>document.getElementById("piper-note").querySelectorAll("button")[0].click()); await pg.waitForFunction(()=>/is loaded/.test(document.getElementById("piper-note").textContent),{timeout:300000}); }
  /* No speak() wrapping (it breaks the shim): poll the reader's "Sentence N of M" progress text and the speaking sentence every 50 ms. */
- const tl=[]; const t1=Date.now(); await pg.click("#play"); let lastP="";
+ const tl=[]; const t1=Date.now(); await pg.click("#play-toggle"); let lastP="";
  while(Date.now()-t1<420000){ const st=await pg.evaluate(()=>({p:document.getElementById("progress").textContent,sp:speechSynthesis.speaking})); if(st.p!==lastP){ lastP=st.p; tl.push([Date.now()-t1,st.p.replace(/\s+/g," ").slice(0,40)]); } if(/idle$/i.test(st.p)&&tl.length>2) break; await sleep(50); }
  await browser.close();
  const m=tl.map(x=>x[1].match(/Sentence (\d+) of (\d+)/)); const total=m.find(x=>x); const first=tl.findIndex(x=>/speaking/.test(x[1]));
