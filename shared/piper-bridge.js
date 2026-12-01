@@ -16,6 +16,18 @@
   var VOICE_RE = /^piper:[a-z]{2}_[A-Z]{2}-[a-z0-9]+-(low|medium|high)$/;
   var OPS = { open: 1, speak: 1, prefetch: 1, cancel: 1, pause: 1, resume: 1, close: 1 };
 
+  var MAX_LIST = 3, MAX_KEEP = 4, MAX_LIST_CHARS = MAX_TEXT * 2;
+  /* A list of texts (look-ahead window or keep window): every element obeys the same bounds as a single text; a malformed list rejects the whole message. */
+  function cleanList(arr, maxLen) {
+    if (!Array.isArray(arr)) return null;
+    var out = [], used = 0;
+    for (var i = 0; i < arr.length && out.length < maxLen; i++) {
+      var t = arr[i]; if (typeof t !== "string" || !t.trim() || t.length > MAX_TEXT) return null;
+      if (used + t.length > MAX_LIST_CHARS) break;
+      out.push(t); used += t.length;
+    }
+    return out;
+  }
   function num(v, lo, hi, dflt) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi ? v : dflt; }
 
   /* validate returns a clean message or null; unknown fields are dropped. */
@@ -29,8 +41,8 @@
       if (m.op === "speak") {
         if (!(Number.isInteger(m.seq) && m.seq >= 0 && m.seq < 1e9)) return null;
         out.seq = m.seq; out.rate = num(m.rate, 0.1, 10, 1); out.pitch = num(m.pitch, 0, 2, 1);
-      }
-    }
+      } else if (m.texts !== undefined) { var ts = cleanList(m.texts, MAX_LIST); if (!ts) return null; if (ts.length) { out.texts = ts; out.text = ts[0]; } } /* an old host reads only text: it must be the first window text */
+    } else if (m.op === "cancel" && m.keep !== undefined) { var kp = cleanList(m.keep, MAX_KEEP); if (kp && kp.length) out.keep = kp; } /* a bad keep never rejects the cancel: it becomes a plain cancel (everything dropped), the safe reading */
     return out;
   }
 
@@ -55,20 +67,22 @@
         return { ok: true };
       }
       if (!s || s.sid !== m.sid || s.documentId !== (sender.documentId || null)) return { ok: false, reason: "no-session" };
-      if (m.op === "close" || m.op === "cancel") { if (m.op === "close") end(k); else { s.seq = -1; try { env.synth.cancel(); } catch (e) {} } return { ok: true }; }
+      if (m.op === "close" || m.op === "cancel") { if (m.op === "close") end(k); else { s.seq = -1; try { if (m.keep) env.synth.cancel({ keep: m.keep }); else env.synth.cancel(); } catch (e) {} } return { ok: true }; }
       if (m.op === "pause") { env.synth.pause(); return { ok: true }; }
       if (m.op === "resume") { env.synth.resume(); return { ok: true }; }
       if (!env.allowedVoice(m.voiceId)) {
         if (m.op === "speak") env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: s.sid, seq: m.seq, ev: "error", error: "voice-not-available" }, s.documentId || null);
         return { ok: false, reason: "voice-not-available" }; // no fallback voice, no download
       }
-      if (m.op === "prefetch") { env.synth.prefetch(m.text, m.voiceId); return { ok: true }; }
+      if (m.op === "prefetch") { if (m.texts && typeof env.synth.prefetchAhead === "function") env.synth.prefetchAhead(m.texts, m.voiceId); else env.synth.prefetch(m.text, m.voiceId); return { ok: true }; }
       s.seq = m.seq;
       var u = env.createUtterance(m.text, m.voiceId, m.rate, m.pitch), mine = m.seq, sid = s.sid;
-      function live() { var c = sessions[k]; return c && c.sid === sid && c.seq === mine; }
-      u.onstart = function () { if (live()) env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "start" }, s.documentId || null); };
-      u.onend = function () { if (live()) env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "end" }, s.documentId || null); };
-      u.onerror = function (e) { if (live()) env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "error", error: (e && e.error) === "interrupted" ? "interrupted" : "piper-failed" }, s.documentId || null); };
+      var epochToken = {}; s.epochToken = epochToken;
+      var didStart = false, terminal = false;
+      function live() { var c = sessions[k]; return c && c === s && c.epochToken === epochToken && c.sid === sid && c.seq === mine && !terminal; }
+      u.onstart = function () { if (didStart) return; didStart = true; if (live()) env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "start" }, s.documentId || null); };
+      u.onend = function () { if (!live()) return; terminal = true; env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "end" }, s.documentId || null); };
+      u.onerror = function (e) { if (!live()) return; terminal = true; env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "error", error: (e && e.error) === "interrupted" ? "interrupted" : "piper-failed" }, s.documentId || null); };
       env.synth.speak(u);
       return { ok: true };
     }
@@ -88,7 +102,9 @@
         env.send({ ra: "piper", op: "speak", sid: sid, seq: cur.seq, text: u.text, voiceId: u.voice && u.voice.piperId ? "piper:" + u.voice.piperId : "", rate: u.rate, pitch: u.pitch });
       },
       prefetch: function (text, voice) { if (!revoked && voice && voice.piperId) { open(); env.send({ ra: "piper", op: "prefetch", sid: sid, text: text, voiceId: "piper:" + voice.piperId }); } },
-      cancel: function () { cur = null; if (opened) env.send({ ra: "piper", op: "cancel", sid: sid }); },
+      prefetchAhead: function (texts, voice) { if (!revoked && voice && voice.piperId && Array.isArray(texts) && texts.length && texts[0]) { open(); env.send({ ra: "piper", op: "prefetch", sid: sid, text: texts[0], texts: texts.slice(0, MAX_LIST), voiceId: "piper:" + voice.piperId }); } },
+      lookahead: MAX_LIST,
+      cancel: function (o) { cur = null; if (opened) { var c = { ra: "piper", op: "cancel", sid: sid }; if (o && Array.isArray(o.keep) && o.keep.length) c.keep = o.keep.slice(0, MAX_KEEP); env.send(c); } },
       pause: function () { if (opened) env.send({ ra: "piper", op: "pause", sid: sid }); },
       resume: function () { if (opened) env.send({ ra: "piper", op: "resume", sid: sid }); },
       reactivate: function () { revoked = false; },

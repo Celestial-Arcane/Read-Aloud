@@ -19,7 +19,7 @@ const sleep=t=>new Promise(r=>setTimeout(r,t));
   await p.click("#cancel-ocr"); await sleep(800); let s=await st();
   ck(s.prog==="Text recognition cancelled."&&!s.cancelVisible&&s.sent===0&&s.sw<=w,w+" cancel mid-OCR: "+JSON.stringify(s));
   // 2 load a text file after cancel
-  const tf=path.join(fs.mkdtempSync(path.join(os.tmpdir(),"cn-f-")),"plain-text-file"); fs.writeFileSync(tf,"No extension file. Reads fine."); await (await p.$("#file-input")).uploadFile(tf); await p.waitForFunction(()=>/^Loaded plain-text-file/.test(document.getElementById("progress").textContent),{timeout:20000}).catch(()=>{}); s=await st();
+  const tf=path.join(fs.mkdtempSync(path.join(os.tmpdir(),"cn-f-")),"plain-text-file"); fs.writeFileSync(tf,"No extension file. Reads fine."); await (await p.$("#file-input")).uploadFile(tf); await sleep(1500); s=await st();
   ck(/^Loaded plain-text-file/.test(s.prog)&&s.sent===2,w+" file loads after cancel: "+s.prog);
   // 3 OCR then replace with text file mid-OCR
   await (await p.$("#file-input")).uploadFile(FX+"degraded-8page.pdf"); await p.waitForFunction(()=>!document.getElementById("cancel-ocr").hidden,{timeout:20000}); await sleep(800);

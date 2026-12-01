@@ -115,7 +115,8 @@
       startSeen = false;
       utter.onstart = function () { startSeen = true; };
       synth.speak(utter);
-      if (typeof synth.prefetch === 'function' && sentences[index + 1]) { try { synth.prefetch(sentences[index + 1], utter.voice); } catch (e) {} } /* optional look-ahead hook (Piper) */
+      if (typeof synth.prefetchAhead === 'function') { var ahead = [], depth = synth.lookahead || 1; for (var q = 1; q <= depth && index + q < sentences.length; q++) if (sentences[index + q]) ahead.push(sentences[index + q]); if (ahead.length) { try { synth.prefetchAhead(ahead, utter.voice); } catch (e) {} } } /* candidate look-ahead window (Piper) */
+      else if (typeof synth.prefetch === 'function' && sentences[index + 1]) { try { synth.prefetch(sentences[index + 1], utter.voice); } catch (e) {} } /* optional look-ahead hook (Piper) */
       armWatchdog();
       emit("state", getState());
     }
@@ -203,9 +204,9 @@
       }
     }
 
-    function stopInternal() {
+    function stopInternal(keepFrom) {
       disarmWatchdog();
-      if (supported()) synth.cancel();
+      if (supported()) { if (typeof keepFrom === "number" && typeof synth.prefetchAhead === "function") { var kw = [], depth = synth.lookahead || 1; for (var q = 0; q <= depth && keepFrom + q < sentences.length; q++) if (sentences[keepFrom + q]) kw.push(sentences[keepFrom + q]); synth.cancel({ keep: kw }); } else synth.cancel(); }
       currentUtter = null;
       state = "idle";
     }
@@ -219,7 +220,7 @@
     function next() {
       if (index < sentences.length - 1) {
         var wasSpeaking = state === "speaking" || state === "paused";
-        stopInternal();
+        stopInternal(wasSpeaking ? index + 1 : undefined);
         index++;
         if (wasSpeaking) { state = "speaking"; speakCurrent(); }
         else emit("state", getState());
@@ -229,7 +230,7 @@
     function prev() {
       if (index > 0) {
         var wasSpeaking = state === "speaking" || state === "paused";
-        stopInternal();
+        stopInternal(wasSpeaking ? index - 1 : undefined);
         index--;
         if (wasSpeaking) { state = "speaking"; speakCurrent(); }
         else emit("state", getState());
@@ -245,6 +246,8 @@
     function setRate(rate) {
       if ((typeof options.rate === "number" ? options.rate : 1) === rate) return; // unchanged: never restart the sentence being read
       options.rate = rate;
+      // Piper: change the playback speed of the sentence being read, no restart. Other synths (native) and paused playback keep the existing behaviour.
+      if (state === "speaking" && typeof synth.setLiveRate === "function") { var live = false; try { live = synth.setLiveRate(rate) === true; } catch (err) {} if (live) { if (currentUtter) currentUtter.rate = rate; return; } }
       // Rate only applies to new utterances; restart the current one if playing.
       if (state === "speaking") {
         stopInternal();

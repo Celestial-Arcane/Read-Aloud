@@ -1687,11 +1687,11 @@
           _ = true, O();
         }, t);
       })), v.push(new Promise((O, M) => {
-        let P = i ? ka : Hn, U = { locateFile: (D, C) => i && D.endsWith(".worker.js") && typeof Blob < "u" ? URL.createObjectURL(new Blob([Nn()], { type: "text/javascript" })) : D.endsWith(".wasm") ? g || (s ?? C) + h : C + D };
+        let P = i ? ka : Hn, U = { locateFile: (D, C) => i && D.endsWith(".worker.js") ? new URL("ort-pthread-worker.js", self.location.href).href : D.endsWith(".wasm") ? g || (s ?? C) + h : C + D };
         if (i) if (U.numThreads = n, typeof Blob > "u") U.mainScriptUrlOrBlob = (void 0)(__dirname, "ort-wasm-threaded.js");
         else {
           let D = `var ortWasmThreaded=${P.toString()};`;
-          U.mainScriptUrlOrBlob = new Blob([D], { type: "text/javascript" });
+          U.mainScriptUrlOrBlob = new URL("ort-pthread-main.js", self.location.href).href; /* scratch d55: static extension file instead of a blob: script, which the extension CSP blocks */
         }
         P(U).then((D) => {
           kt = false, pr = true, dr = D, O();
@@ -2553,7 +2553,7 @@
         var cfg = JSON.parse(new TextDecoder().decode(jb));
         return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id, v.sha).then(function(mb) {
           j.wasm.wasmPaths = base;
-          j.wasm.numThreads = 1;
+          j.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, (navigator.hardwareConcurrency || 2)) : 1; /* scratch d54: force 2 threads on a 1 vCPU host, configuration feasibility only */
           j.wasm.proxy = false;
           return xa.create(mb, { executionProviders: ["wasm"] }).catch(function(e) {
             return removeStored(dir, file).then(function() {

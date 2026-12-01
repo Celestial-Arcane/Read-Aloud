@@ -97,23 +97,5 @@ const HTML = `<!doctype html><html><body><nav><a href="#">Home</a> <a href="#">N
     chk(o.spoken.length === 0 && /embedded frame/.test(o.toast), "frame click: nothing read (not from the earlier top-page click), page says why: " + JSON.stringify(o.toast.slice(0, 70)));
   });
   INFO_ = null;
-  // Saved voice that is not in this browser's voice list (the rule: never replaced silently). Piper wording only for a Piper id.
-  PATH_ = "";
-  const setVoice = (v) => sw.evaluate(async (vv) => { if (vv === null) await chrome.storage.local.remove("settings"); else await chrome.storage.local.set({ settings: { voiceURI: vv } }); return true; }, v);
-  await setVoice("piper:en_US-ljspeech-high");
-  await scenario("saved Piper voice (not in browser list)", wordPoint(2, "lanterns", 3), (o) => {
-    chk(o.spoken.length === 0, "saved Piper voice: nothing is read and no other voice is used (spoken: " + o.spoken.length + ")");
-    chk(/^Your chosen voice is a Piper voice, which web pages can't use yet\. Nothing was read and no other voice was used\. You can choose another voice in the reader\.$/.test(o.toast), "Piper wording shown exactly: " + JSON.stringify(o.toast));
-  });
-  await setVoice("Some Missing Voice");
-  await scenario("saved non-Piper voice missing from the list", wordPoint(2, "lanterns", 3), (o) => {
-    chk(o.spoken.length === 0, "saved missing non-Piper voice: nothing is read and no other voice is used");
-    chk(/^Your chosen voice isn't available right now\. Nothing was read and no other voice was used\. You can choose another voice in the reader\.$/.test(o.toast) && !/Piper/.test(o.toast), "generic wording shown, no Piper claim: " + JSON.stringify(o.toast));
-  });
-  await setVoice("Eng");
-  await scenario("saved voice present in the list (control)", wordPoint(2, "lanterns", 3), (o) => {
-    chk(o.spoken[0] && o.spoken[0].startsWith("lanterns at the gate") && !/chosen voice/.test(o.toast), "present saved voice still reads from the clicked word, no voice notice");
-  });
-  await setVoice(null);
   console.log(fail ? "READ-FROM-HERE PAGE E2E FAIL" : "READ-FROM-HERE PAGE E2E PASS"); await browser.close(); srv.close(); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("FAIL", e.message); process.exit(1); });

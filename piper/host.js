@@ -11,8 +11,9 @@
       u.rate = rate; u.pitch = pitch; return u;
     },
     synth: {
-      speak: function (u) { synth.speak(u); }, cancel: function () { synth.cancel(); }, pause: function () { synth.pause(); }, resume: function () { synth.resume(); },
-      prefetch: function (text, voiceId) { var v = find(voiceId); if (v) synth.prefetch(text, v); }
+      speak: function (u) { synth.speak(u); }, cancel: function (o) { if (o) synth.cancel(o); else synth.cancel(); }, pause: function () { synth.pause(); }, resume: function () { synth.resume(); },
+      prefetch: function (text, voiceId) { var v = find(voiceId); if (v) synth.prefetch(text, v); },
+      prefetchAhead: function (texts, voiceId) { var v = find(voiceId); if (v) { if (typeof synth.prefetchAhead === "function") synth.prefetchAhead(texts, v); else synth.prefetch(texts[0], v); } }
     },
     emit: function (tabId, frameId, event, documentId) { try { var p = chrome.runtime.sendMessage({ ra: "piper-host-ev", tabId: tabId, frameId: frameId, documentId: documentId || null, event: event }); if (p && p.catch) p.catch(function () {}); } catch (e) {} },
     allowedVoice: function (voiceId) { return !!find(voiceId); }  // listed Piper voices only; speak() itself refuses a voice that is not stored (no download, no fallback)

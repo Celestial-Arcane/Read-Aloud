@@ -17,7 +17,7 @@
     var B = env.bridge, sessions = {}, now = env.now || Date.now;
     function key(s) { return s.tabId + ":" + s.frameId; }
     function save() { if (env.save) { try { env.save(sessions); } catch (e) {} } }
-    function drop(k) { delete sessions[k]; save(); }
+    function drop(k) { clearPf(sessions[k]); delete sessions[k]; save(); }
     function fromContent(sender) {
       if (!sender || sender.id !== env.runtimeId || !sender.tab || !Number.isInteger(sender.tab.id) || !Number.isInteger(sender.frameId)) return null;
       if (typeof sender.url !== "string" || !/^https?:\/\//i.test(sender.url)) return null; // only web pages (http/https); an extension page open in a tab, file:, about: and the like are not pages being read
@@ -26,6 +26,20 @@
     function fromHost(sender) { return !!sender && sender.id === env.runtimeId && !sender.tab && typeof sender.url === "string" && sender.url.indexOf(env.hostUrl) === 0; }
     function speakFail(s, msg) { if (msg.op === "speak") env.sendEv(s, { ra: "piper-ev", sid: msg.sid, seq: msg.seq, ev: "error", error: "piper-failed" }); }
 
+    /* A coalesced look-ahead goes out as soon as a slot is free (one message = one rate unit); a cancel or a newer window cleared or replaced it before. */
+    function clearPf(sess) { if (!sess) return; sess.latestPf = null; if (sess.pfTimer) { (env.clearTimeout || clearTimeout)(sess.pfTimer); sess.pfTimer = null; } }
+    function flushPf(sess, s) {
+      var m = sess.latestPf; if (!m || sessions[key(s)] !== sess) return;
+      var t = now(); sess.stamps = sess.stamps.filter(function (x) { return t - x < RATE_MS; });
+      if (sess.pending >= MAX_PENDING) return; // a completion will call flushPf again
+      if (sess.stamps.length >= MAX_RATE) { // rate window full: retry when the oldest stamp expires, so a quiet page never strands the window
+        if (!sess.pfTimer) sess.pfTimer = (env.setTimeout || setTimeout)(function () { sess.pfTimer = null; flushPf(sess, s); }, Math.max(1, sess.stamps[0] + RATE_MS - t + 1));
+        return;
+      }
+      sess.latestPf = null; if (sess.pfTimer) { (env.clearTimeout || clearTimeout)(sess.pfTimer); sess.pfTimer = null; } sess.stamps.push(t); sess.pending++;
+      function done() { sess.pending--; flushPf(sess, s); }
+      env.ensureHost().then(function (fresh) { if (fresh) return env.postHost(s, { ra: "piper", op: "open", sid: m.sid }); }).then(function () { return env.postHost(s, m); }).then(done, done);
+    }
     function onPage(raw, sender) {
       var s = fromContent(sender); if (!s) return "bad-sender";
       var m = B.validate(raw); if (!m) return "bad-message";
@@ -37,9 +51,10 @@
       } else if (!cur || cur.sid !== m.sid || cur.sender.documentId !== s.documentId) return "no-session";
       else if (m.op === "speak" || m.op === "prefetch") {
         var t = now(); cur.stamps = cur.stamps.filter(function (x) { return t - x < RATE_MS; });
-        if (cur.stamps.length >= MAX_RATE || cur.pending >= MAX_PENDING) { speakFail(s, m); return "rate-limited"; }
-        cur.stamps.push(t);
+        if (cur.stamps.length >= MAX_RATE || cur.pending >= MAX_PENDING) { if (m.op === "prefetch") { cur.latestPf = m; flushPf(cur, s); return "coalesced"; } speakFail(s, m); return "rate-limited"; } // a look-ahead that cannot go now is kept as the latest one (the newer window replaces it), never dropped silently
+        cur.stamps.push(t); clearPf(cur); /* a newer prefetch replaces the waiting window and an accepted speak makes it stale */
       }
+      if (m.op === "cancel" || m.op === "close" || m.op === "open") clearPf(cur);
       if (m.op === "close") drop(k);
       var sess = sessions[k] || cur;
       if (sess) sess.pending++;
@@ -47,7 +62,7 @@
         // A fresh host has no sessions: re-open only THIS session (never other sessions, never earlier text).
         if (fresh) return env.postHost(s, { ra: "piper", op: "open", sid: m.sid });
       });
-      first.then(function () { return env.postHost(s, m); }).then(function () { if (sess) sess.pending--; }, function () { if (sess) sess.pending--; speakFail(s, m); });
+      first.then(function () { return env.postHost(s, m); }).then(function () { if (sess) { sess.pending--; flushPf(sess, s); } }, function () { if (sess) { sess.pending--; flushPf(sess, s); } speakFail(s, m); });
       return "ok";
     }
 

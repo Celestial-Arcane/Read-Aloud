@@ -1,6 +1,6 @@
 // SYNTHETIC stress test (generated images, not real scans): two columns read column by column, a sideways page, mixed Arabic+English.
 const fs=require("fs"),os=require("os"),path=require("path");const puppeteer=require("puppeteer-core");
-const EXT=path.resolve(__dirname,"..");const CH=process.env.E2E_BROWSER||require("child_process").execSync("ls -d "+os.homedir()+"/chromium/linux-*/chrome-linux/chrome").toString().trim();
+const EXT=process.env.HOME+"/readaloud";const CH=process.env.E2E_BROWSER||require("child_process").execSync("ls -d "+os.homedir()+"/chromium/linux-*/chrome-linux/chrome").toString().trim();
 const m=JSON.parse(fs.readFileSync(EXT+"/manifest.json"));const id=(()=>{const h=require("crypto").createHash("sha256").update(Buffer.from(m.key,"base64")).digest().slice(0,16);return [...h].map(b=>String.fromCharCode(97+(b>>4))+String.fromCharCode(97+(b&15))).join("")})();
 (async()=>{const b=await puppeteer.launch({executablePath:CH,headless:"new",args:["--no-sandbox","--disable-gpu","--disable-features=DisableLoadExtensionCommandLineSwitch","--load-extension="+EXT,"--disable-extensions-except="+EXT]});
 const p=await b.newPage();await p.goto(`chrome-extension://${id}/reader/reader.html`);

@@ -17,13 +17,60 @@
   var sessions = {}, ctx = null, cur = null, gen = 0, paused = false;
     var P = { pf: { started: 0, discarded: 0 } };
   function ev() {}
+  P.lifecycle = { duplicateLifecycleEvent: 0, staleChunkDropped: 0, pausedPlayBlocked: 0, unexpectedChunkIdx: 0, starts: 0, ends: 0, errors: 0 };
   function Utter(text) { this.text = text; this.voice = null; this.lang = ""; this.rate = 1; this.pitch = 1; this.volume = 1; }
   function toNative(u) { var n = new NativeUtter(u.text); n.lang = u.lang; n.rate = u.rate; n.pitch = u.pitch; n.volume = u.volume; if (u.voice) n.voice = u.voice;
     ["onstart", "onend", "onerror", "onboundary"].forEach(function (k) { n[k] = function (e) { if (u[k]) u[k](e); }; }); return n; }
-  var cache = null; P.pf = { hits: 0, misses: 0, discarded: 0, started: 0 };
+  /* Candidate (scratch): bounded FIFO look-ahead cache. cache holds at most LOOKAHEAD entries {key, p, job}, in look-ahead order; the first entry with a matching key is consumed (duplicate texts keep their own entry). */
+  var LOOKAHEAD = 3, cache = []; P.pf = { hits: 0, misses: 0, discarded: 0, started: 0, maxCache: 0 };
+  window.__shimClearCache = function () { cache = []; };
+  /* Finished-audio store (design choice, in memory only): decoded audio keyed by voiceId|text, kept across Stop/Play/Replay. LRU, bounded by entry count and decoded bytes; a voice's entries are cleared when that voice is removed, all on dispose. Audio is rate independent, so a replay applies the current rate. */
+  var DONE_MAX = 16, DONE_BYTES = 24 * 1024 * 1024, done = new Map(), doneBytes = 0;
+  function doneTrim() { while (done.size > DONE_MAX || doneBytes > DONE_BYTES) { var k = done.keys().next().value; if (k === undefined) break; dropDoneParent(k); } }
+  function doneGet(key) { var e = done.get(key); if (e) { var pk = parentKey(key); Array.from(done.keys()).forEach(function (k) { if (parentKey(k) === pk) { var v = done.get(k); done.delete(k); done.set(k, v); } }); } return e; }
+  function decodeBlob(blob) { return blob.arrayBuffer().then(function (ab) { ctx = ctx || new AudioContext(); return ctx.decodeAudioData(ab).then(function (b) { return { buf: b, bytes: b && b.length ? b.length * 4 * (b.numberOfChannels || 1) : ab.byteLength * 2 }; }); }); }
+  function doneAdd(key, blob, parent) { var old = done.get(key); if (old) doneBytes -= old.bytes || 0; var e = { parentKey: parent || key, blob: blob, bytes: 0, p: null }; done.delete(key); done.set(key, e);
+    e.p = decodeBlob(blob).then(function (r) { e.bytes = r.bytes; if (done.get(key) === e) { doneBytes += e.bytes; doneTrim(); } return r.buf; }, function (err) { if (done.get(key) === e) done.delete(key); throw err; });
+    e.p.catch(function () {}); doneTrim(); return e; }
+  function getBuf(key, blob) { var e = doneGet(key); if (e && e.blob === blob) return e.p; return decodeBlob(blob).then(function (r) { return r.buf; }); }
+  /* "Preparing audio" indicator (design choice: 400 ms delay, text only, existing shim file). Shown only while a Piper sentence is still waiting on synthesis; hidden when its audio starts, on Stop, on error, or when a native voice speaks. State is mirrored in P.wait for tests. */
+  var WAIT_MS = 400, waitT = 0, waitOn = false; P.wait = { on: false, shows: 0, hides: 0 };
+  function waitStop() { if (waitT) { clearTimeout(waitT); waitT = 0; } if (waitOn) { waitOn = false; P.wait.on = false; P.wait.hides++; try { UI.wait(false); } catch (e) {} } }
+  function waitStart(my) { waitStop(); waitT = setTimeout(function () { waitT = 0; if (my === gen && cur && !cur.src) { waitOn = true; P.wait.on = true; P.wait.shows++; try { UI.wait(true); } catch (e) {} } }, WAIT_MS); }
+  window.__shimClearDone = function (id) { if (!id) { done.clear(); doneBytes = 0; return; } Array.from(done.keys()).forEach(function (k) { if ((function () { try { return JSON.parse(k)[1] === id; } catch(e) { return false; } })()) { doneBytes -= done.get(k).bytes || 0; done.delete(k); } }); };
+  /* Candidate d10 (scratch): clause split of very long sentences. A Piper utterance longer than SPLIT_MIN chars is synthesized and played as two parts cut at a clause boundary (, ; : or a spaced dash). Highlight and sentence index are unchanged: one onstart (first part) and one onend (last part). */
+  var SPLIT_MIN = 120, PART_MIN = 30, MULTI_GATE = 75, PART_TARGET = 40;
+  function splitClause(text) {
+    if (typeof text !== "string" || text.length < MULTI_GATE) return [text];
+    function once(t) {
+      var re = /[,;:]\s+|\s[\u2013\u2014-]\s/g, m, best = -1, bd = 1e9, mid = t.length / 2;
+      while ((m = re.exec(t))) { var k = m.index + m[0].length; if (k < PART_MIN || t.length - k < PART_MIN) continue; var d = Math.abs(k - mid); if (d < bd) { bd = d; best = k; } }
+      if (best < 0) { var sp = t.lastIndexOf(" ", Math.min(t.length - PART_MIN, Math.max(PART_MIN, Math.round(mid)))); if (sp >= PART_MIN) best = sp + 1; }
+      if (best < 0) return [t];
+      var a = t.slice(0, best), b = t.slice(best); if (!a.trim() || !b.trim()) return [t];
+      return [a, b];
+    }
+    var out = [text];
+    for (var g = 0; g < 3; g++) {
+      var next = [], changed = false;
+      out.forEach(function (p) { if (p.length > PART_TARGET * 1.5) { var r = once(p); if (r.length === 2) { changed = true; next.push(r[0], r[1]); return; } } next.push(p); });
+      out = next; if (!changed) break;
+    }
+    return out;
+  }
+  function expandTexts(texts) { var out = []; (texts || []).forEach(function (t) { if (t && typeof t === "object") { out.push(t); return; } var parts = splitClause(t); parts.forEach(function (x, i) { out.push(parts.length === 1 ? x.trim() : { text: x.trim(), parent: t, idx: i }); }); }); return out; }
+  function itemText(t) { return t && typeof t === "object" ? t.text : t; }
+  function itemKey(id, t) { return JSON.stringify(t && typeof t === "object" ? ["split", id, t.parent, t.idx] : ["whole", id, t]); }
+  function parentKey(k) { var e = done.get(k); return e && e.parentKey || k; }
+  function dropDoneParent(k) { var pk = parentKey(k); Array.from(done.keys()).forEach(function (dk) { if (parentKey(dk) === pk) { doneBytes -= done.get(dk).bytes || 0; done.delete(dk); } }); }
+
+  window.__shimSplit = splitClause;
   function getWav(id, text) {
-    var key = id + "|" + text;
-    if (cache && cache.key === key) { P.pf.hits++; var c = cache; cache = null; return c.p; }
+    var key = itemKey(id, text), i = -1;
+    for (var k = 0; k < cache.length; k++) if (cache[k].key === key) { i = k; break; }
+    if (i >= 0) { P.pf.hits++; var c = cache.splice(i, 1)[0]; if (c.job && c.job.job) c.job.job.prefetch = false; if (!running) pump(); return c.p; }
+    var de = doneGet(key); if (de) { P.pf.storeHits = (P.pf.storeHits || 0) + 1; if (!running) pump(); /* kept waiting jobs left idle by an abort start now */ return Promise.resolve(de.blob); }
+    if (running && runJob && runJob.id === id && runJob.key === key) { P.pf.joined = (P.pf.joined || 0) + 1; return new Promise(function (res, rej) { (runJob.extra = runJob.extra || []).push({ res: res, rej: rej }); }); } /* the same text is already being synthesized: wait for it instead of starting a second job */
     P.pf.misses++; return run(id, text);
   }
   var worker = null, wcb = {}, wid = 0, lastMsg = 0;
@@ -58,7 +105,7 @@
     /* "Downloaded" means: both files exist with the pinned sizes AND the pinned sha256 (a size match alone is not identity). */
     function storedOk(id) { var e = EXPECT[id]; if (!e) return Promise.resolve(false); return opfs().then(function (d) { return Promise.all([fileSize(d, id + ".onnx"), fileSize(d, id + ".onnx.json")]).then(function (z) { if (z[0] !== e[0] || z[1] !== e[1]) return false; return Promise.all([hashFile(d, id + ".onnx"), hashFile(d, id + ".onnx.json")]).then(function (h) { return h[0] === e[2] && h[1] === e[3]; }); }); }).catch(function () { return false; }); }
     function notStored(v) { if (!box) init(); if (!box) return; disposeAll(); state = "idle"; show(v.name + " is not downloaded (or the browser removed it). Nothing was fetched. Press Download now to download it again (about " + v.sizeMB + " MB), or choose another voice.", { dl: true, cx: true }); }
-    function removeStored(v) { killWork(); return opfs().then(function (d) { return Promise.all([id1(d, v.piperId + ".onnx"), id1(d, v.piperId + ".onnx.json")]); }).then(function () { state = "idle"; show(v.name + " removed from this extension's browser storage.", { dl: true, cx: true }); P.removed = true; }, function (e) { show("Could not remove the stored voice (" + (e && e.message || e) + ").", {}); }); }
+    function removeStored(v) { killWork(); if (window.__shimClearDone) window.__shimClearDone(v.piperId); return opfs().then(function (d) { return Promise.all([id1(d, v.piperId + ".onnx"), id1(d, v.piperId + ".onnx.json")]); }).then(function () { state = "idle"; show(v.name + " removed from this extension's browser storage.", { dl: true, cx: true }); P.removed = true; }, function (e) { show("Could not remove the stored voice (" + (e && e.message || e) + ").", {}); }); }
     function id1(d, n) { return d.removeEntry(n).catch(function () {}); }
     var prog = false;
     function setSel(v) { prog = true; try { sel.value = v; sel.dispatchEvent(new Event("change")); } finally { prog = false; } }
@@ -86,64 +133,122 @@
       /* Checked at once and again twice shortly after: a Cancel that lands while the worker is still finishing its save can leave the complete file only a moment later (seen in Firefox at about 1.5 s). Only an unchanged note is replaced. */
       var late = function () { storedOk(pv.piperId).then(function (ok) { if (ok && box && noteSeq === seq && box.textContent === shown) show(pv.name + " had already finished downloading and is kept in this extension's browser storage, but it is not being used. " + after(r), {}); }, function () {}); };
       if (pv && shown != null) { late(); setTimeout(late, 3000); setTimeout(late, 9000); } }
-    function killWork() { allow = {}; okIds = {}; if (worker) { worker.terminate(); worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); killPending(); loadedIds = {}; }
+    function killWork() { allow = {}; okIds = {}; if (window.__shimAbort) window.__shimAbort(); if (window.__shimClearCache) window.__shimClearCache(); if (worker) { worker.terminate(); worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); killPending(); loadedIds = {}; }
     function disposeAll() { killWork(); }
     function busy() { return !!cur || running || waiting.length; }
     document.addEventListener("DOMContentLoaded", init); setTimeout(init, 500); setTimeout(function () { init(); if (sel && isPiper()) onChange(); }, 1500);
-    return { stored: storedOk, notStored: notStored, progress: progress, ready: ready, fail: fail, cancel: cancel, init: init, disposeIfPiperUnused: function () { if (worker) disposeAll(); }, setName: function (n) { curName = n; } };
+    var wbox = null;
+    function wait(on) { if (!box) init(); if (!box) return; if (!wbox) { wbox = document.createElement("div"); wbox.id = "piper-wait"; wbox.setAttribute("role", "status"); wbox.setAttribute("aria-live", "polite"); wbox.textContent = "Preparing audio\u2026"; wbox.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:.4rem .7rem;background:#fff;color:#222;border:1px solid #888;border-radius:6px;font-size:.9rem;box-shadow:0 1px 4px rgba(0,0,0,.25)"; wbox.hidden = true; document.body.appendChild(wbox); } wbox.hidden = !on; }
+    return { wait: wait, stored: storedOk, notStored: notStored, progress: progress, ready: ready, fail: fail, cancel: cancel, init: init, disposeIfPiperUnused: function () { if (worker) disposeAll(); window.__shimClearDone(); }, setName: function (n) { curName = n; } };
   })();
 
   function wpredict(id, text, loadOnly) {
-    if (!worker) { worker = new Worker(ROOT + "worker.js"); worker.onmessage = function (e) { lastMsg = Date.now(); var m = e.data; if (m.ready) return; if (m.prog) { UI.progress(m.prog); return; } var cb = wcb[m.id]; delete wcb[m.id]; if (!cb) return; if (m.error) cb.rej(new Error(m.error)); else if (m.loaded) { P.loadInfo = { ms: m.ms, res: m.res }; cb.res(true); } else { P.pf.workerMs = m.ms; cb.res(new Blob([m.ab], { type: "audio/wav" })); } }; worker.onerror = function (e) { P.workerError = String(e.message || e); var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("worker error: " + (e.message || "unknown"))); }); UI.fail("The Piper worker stopped (" + (e.message || "unknown error") + ")."); }; }
+    if (!worker) { worker = new Worker(ROOT + "worker.js"); worker.onmessage = function (e) { lastMsg = Date.now(); var m = e.data; if (m.ready) return; if (m.prog) { UI.progress(m.prog); return; } var cb = wcb[m.id]; delete wcb[m.id]; if (!cb) return; if (m.error) cb.rej(new Error(m.error)); else if (m.loaded) { P.loadInfo = { ms: m.ms, res: m.res }; cb.res(true); } else { P.pf.workerMs = m.ms; cb.res(new Blob([m.ab], { type: "audio/wav" })); } }; worker.onerror = function (e) { P.workerError = String(e.message || e); console.log('WERR ' + e.message + ' | ' + e.filename + ':' + e.lineno + ':' + e.colno); var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("worker error: " + (e.message || "unknown"))); }); UI.fail("The Piper worker stopped (" + (e.message || "unknown error") + ")."); }; }
     return new Promise(function (res, rej) { var k = ++wid; wcb[k] = { res: res, rej: rej }; lastMsg = Date.now(); var lim = (loadOnly ? 30000 : 30000 + 120 * String(text || "").length), t = setInterval(function () { if (!wcb[k]) { clearInterval(t); return; } if (Date.now() - lastMsg > lim) { clearInterval(t); var c = wcb[k]; delete wcb[k]; c.rej(new Error(loadOnly ? "the download stopped, no data received" : "the voice engine stopped responding")); } }, 250); worker.postMessage({ id: k, voiceId: id, text: text, type: loadOnly ? "load" : "predict" }); }).then(function (r) { if (loadOnly) return r; UI.ready(); return r; });
   }
   function wload(id) { return wpredict(id, "", true); }
   /* Latest-wins scheduler: at most one running synthesis plus the jobs still wanted (speak + one prefetch). Cancel drops every waiting job at once. */
-  var waiting = [], running = false, epoch = 0;
+  var waiting = [], running = false, epoch = 0, runJob = null, lastVoice = null;
   function pump() {
     if (running || !waiting.length) return;
     var idx = waiting.findIndex(function (j) { return !j.prefetch; }); if (idx < 0) idx = 0;
-    var job = waiting.splice(idx, 1)[0]; running = true; var myEpoch = epoch; P.pf.ran = (P.pf.ran || 0) + 1;
-    gateId(job.id).then(function () { return wpredict(job.id, job.text); }).then(function (r) { okIds[job.id] = 1; return r; }).then(job.res, function (e) { delete okIds[job.id]; job.rej(e); }).then(function () { if (myEpoch === epoch) { running = false; pump(); } }, function () { if (myEpoch === epoch) { running = false; pump(); } });
+    var job = waiting.splice(idx, 1)[0]; running = true; runJob = job; var myEpoch = epoch; P.pf.ran = (P.pf.ran || 0) + 1;
+    gateId(job.id).then(function () { if (myEpoch !== epoch) throw new Error("stale"); return wpredict(job.id, job.text); }).then(function (r) { okIds[job.id] = 1; return r; }).then(function (r) { if (myEpoch !== epoch) throw new Error("stale"); doneAdd(job.key, r, job.parentKey); return r; }).then(function (r) { (job.extra || []).forEach(function (x) { x.res(r); }); return job.res(r); }, function (e) { if (!(e && e.message === "stale")) delete okIds[job.id]; (job.extra || []).forEach(function (x) { x.rej(e); }); job.rej(e); }).then(function () { if (myEpoch === epoch) { running = false; runJob = null; pump(); } }, function () { if (myEpoch === epoch) { running = false; runJob = null; pump(); } });
   }
-  function run(id, text, isPrefetch) {
+  function run(id, text, isPrefetch, holder) {
     return new Promise(function (res, rej) {
-      if (isPrefetch) waiting = waiting.filter(function (j) { if (j.prefetch) { j.rej(new Error("stale")); P.pf.dropped = (P.pf.dropped || 0) + 1; return false; } return true; });
-      waiting.push({ id: id, text: text, prefetch: !!isPrefetch, res: res, rej: rej });
+      var job = { id: id, text: itemText(text), key: itemKey(id, text), parentKey: text && typeof text === "object" ? JSON.stringify(["parent", id, text.parent]) : itemKey(id, text), prefetch: !!isPrefetch, res: res, rej: rej }; if (holder) holder.job = job;
+      waiting.push(job);
       P.pf.maxWaiting = Math.max(P.pf.maxWaiting || 0, waiting.length); pump();
     });
   }
-  /* Cancel: a synthesis already running in the worker cannot be interrupted, so cancel asks the browser to terminate the worker. In tests, CPU activity continued for about 2 seconds after cancel before the threads were gone. The next job starts a new worker and reloads the stored model. */
-  function abortRunning() { if (!running) return; epoch++; running = false; if (worker) { try { worker.terminate(); } catch (e) {} worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); sessions = {}; P.pf.aborted = (P.pf.aborted || 0) + 1; ev("abort-running"); }
+  /* Prototype (lean57): true abort. A synthesis already running in the worker cannot be interrupted, so cancel terminates the worker; the next job starts a new one and reloads the stored model. */
+  window.__shimAbort = function () { epoch++; running = false; runJob = null; };
+  function abortRunning() { if (!running) return; epoch++; running = false; runJob = null; if (worker) { try { worker.terminate(); } catch (e) {} worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); sessions = {}; P.pf.aborted = (P.pf.aborted || 0) + 1; ev("abort-running"); }
   function killPending() { var w = waiting; waiting = []; w.forEach(function (j) { j.rej(new Error("stale")); }); P.pf.skipped = (P.pf.skipped || 0) + w.length; }
-  var piperDispose = function () { if (worker) { worker.terminate(); worker = null; } sessions = {}; cache = null; killPending(); if (ctx) { ctx.close(); ctx = null; } };
+  var piperDispose = function () { done.clear(); doneBytes = 0; if (worker) { worker.terminate(); worker = null; } sessions = {}; cache = []; killPending(); if (ctx) { ctx.close(); ctx = null; } };
   /* The look-ahead for sentence N+1 is registered only after speak(N) has taken its own audio (cache hit or its job queued). Registered earlier it replaced the one cache slot, so the audio just prefetched for N was thrown away and every sentence was synthesized twice. */
   var awaitingGet = false, pendingPf = null;
-  function flushPf() { awaitingGet = false; var p = pendingPf; pendingPf = null; if (p) doPrefetch(p.text, p.voice); }
-  function prefetch(text, voice) { if (awaitingGet) { pendingPf = { text: text, voice: voice }; return; } doPrefetch(text, voice); }
-  function doPrefetch(text, voice) { if (!voice || !voice.piperId) return; var key = voice.piperId + "|" + text; if (cache && cache.key === key) return; P.pf.started++; var mine = { key: key, p: run(voice.piperId, text, true) }; cache = mine; mine.p.then(function () { if (cache !== mine) P.pf.discarded++; }, function () {}); }
+  function flushPf() { awaitingGet = false; var p = pendingPf; pendingPf = null; if (p) doPrefetchList(p.texts, p.voice); }
+  function prefetchAhead(texts, voice) { var t = expandTexts((texts || []).slice(0, LOOKAHEAD)); if (cur && cur.parts && cur.parts.length > 1) t = cur.parts.slice(cur.idx + 1).concat(t); if (awaitingGet) { pendingPf = { texts: t, voice: voice }; return; } doPrefetchList(t, voice); }
+  function prefetch(text, voice) { prefetchAhead([text], voice); }
+  /* Reconcile the cache to the wanted window: keep entries that are still wanted (one per occurrence), start missing ones in order, drop the rest (a waiting job of a dropped entry is removed from the queue; a running or finished one is just not kept). */
+  function doPrefetchList(texts, voice) {
+    if (!voice || !voice.piperId) return; var pool = cache.slice(), next = [];
+    texts.forEach(function (text) {
+      var key = itemKey(voice.piperId, text), i = -1; for (var k = 0; k < pool.length; k++) if (pool[k].key === key) { i = k; break; }
+      if (i >= 0) { next.push(pool.splice(i, 1)[0]); return; }
+      var de = doneGet(key); if (de) { P.pf.storeHits = (P.pf.storeHits || 0) + 1; next.push({ key: key, job: {}, p: Promise.resolve(de.blob) }); return; }
+      P.pf.started++; var holder = {}, mine = { key: key, job: holder, p: null }; mine.p = run(voice.piperId, text, true, holder); next.push(mine);
+      mine.p.then(function () {}, function () {});
+    });
+    pool.forEach(function (e) { var j = e.job.job, w = j ? waiting.indexOf(j) : -1; if (w >= 0) { waiting.splice(w, 1); j.rej(new Error("stale")); P.pf.dropped = (P.pf.dropped || 0) + 1; } P.pf.discarded++; });
+    cache = next; P.pf.maxCache = Math.max(P.pf.maxCache, cache.length);
+  }
   /* Never download implicitly: speaking needs the model already stored with the expected sizes, unless the user's Download now is running. */
   function gateId(id) { if (allow[id] || okIds[id]) return Promise.resolve(); return UI.stored(id).then(function (ok) { if (!ok) { var v = PV.filter(function (x) { return x.piperId === id; })[0]; if (v) UI.notStored(v); throw new Error("notstored"); } }); }
   function gate(v) { return gateId(v.piperId); }
+  /* Navigation (Next/Prev) cancel: keep finished or still-wanted look-ahead entries whose text is in the new window (one per occurrence); drop the rest. The worker is kept only when its running job is a kept entry whose result is wanted; if the target (first window text) is neither cached nor running, or the running job is not kept, the worker is terminated as before. Stop/Play/voice changes never pass a window and clear everything. */
+  function keepWindow(texts) {
+    texts = expandTexts(texts);
+    var id = lastVoice.piperId, pool = cache.slice(), kept = [];
+    texts.forEach(function (t) { if (!t) return; var key = itemKey(id, t); for (var k = 0; k < pool.length; k++) if (pool[k].key === key) { kept.push(pool.splice(k, 1)[0]); return; } });
+    var targetKey = texts[0] ? itemKey(id, texts[0]) : null, targetDone = targetKey !== null && !!doneGet(targetKey) /* touch: the target stays most recent in the store */, targetIn = kept.some(function (e) { return e.key === targetKey; }) || targetDone;
+    /* A running job is wanted when it belongs to a kept entry, or its own text (same voice) is in the window (a direct speak job has no cache entry). */
+    var runKept = running && runJob && (kept.some(function (e) { return e.job && e.job.job === runJob; }) || (runJob.id === id && texts.some(function(t) { return itemKey(id,t) === runJob.key; })));
+    var keepers = kept.map(function (e) { return e.job && e.job.job; });
+    pool.forEach(function (e) { var j = e.job && e.job.job, w = j ? waiting.indexOf(j) : -1; if (w >= 0) { waiting.splice(w, 1); j.rej(new Error("stale")); P.pf.dropped = (P.pf.dropped || 0) + 1; } });
+    var rest = waiting.filter(function (j) { return keepers.indexOf(j) < 0; }); rest.forEach(function (j) { waiting.splice(waiting.indexOf(j), 1); j.rej(new Error("stale")); P.pf.skipped = (P.pf.skipped || 0) + 1; });
+    if (running && (!runKept || !targetIn && !(runJob && texts[0] && runJob.key === itemKey(id,texts[0])))) {
+      var rj = runJob; abortRunning(); kept = kept.filter(function (e) { return !(e.job && e.job.job === rj); });
+    }
+    cache = kept; P.pf.keptOnNav = (P.pf.keptOnNav || 0) + kept.length;
+    if (targetDone && !running && waiting.length) pump(); /* target is served from the store: kept waiting jobs need not wait for a later request */
+  }
   var synth = {
     getVoices: function () { return native.getVoices().concat(PV); },
     speak: function (u) {
-      if (!u.voice || !u.voice.piperId) { UI.disposeIfPiperUnused(); return native.speak(toNative(u)); } UI.setName(u.voice.name);
-      awaitingGet = true; pendingPf = null; var my = ++gen; cur = { u: u, my: my, src: null }; var t0 = performance.now(); ev("speak", u.text.slice(0, 30) + "|r=" + u.rate);
-      gate(u.voice).then(function () { var p = getWav(u.voice.piperId, u.text); flushPf(); return p; }).then(function (wav) {
-        if (my !== gen) return; 
-        return wav.arrayBuffer().then(function (ab) { ctx = ctx || new AudioContext(); return ctx.decodeAudioData(ab); }).then(function (buf) {
-          if (my !== gen) return; var src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = u.rate || 1; src.connect(ctx.destination); cur.src = src;
-          P.lastDur = buf.duration; src.onended = function () { if (my !== gen || paused) return; ev("end"); cur = null; if (u.onend) u.onend({}); };
-          var go = ctx.state === "suspended" && !paused ? ctx.resume() : Promise.resolve(); P.ctxAtStart = ctx.state; if (paused) { ctx.suspend(); } src.start(); ev("start", { dur: buf.duration }); if (u.onstart) u.onstart({});
+      if (!u.voice || !u.voice.piperId) { waitStop(); UI.disposeIfPiperUnused(); return native.speak(toNative(u)); } UI.setName(u.voice.name);
+      lastVoice = u.voice; awaitingGet = true; pendingPf = null; var my = ++gen; var parts = expandTexts([u.text]); cur = { u: u, my: my, src: null, parts: parts, idx: 0, resumeChunk: null }; waitStart(my); var t0 = performance.now(); ev("speak", u.text.slice(0, 30) + "|r=" + u.rate);
+      var terminal = false, started = false, staleCounted = false, expectedIdx = 0;
+      function markStale() { if (!staleCounted) { staleCounted = true; P.lifecycle.staleChunkDropped++; } }
+      function live() { if (my !== gen || terminal || !cur || cur.my !== my) { markStale(); return false; } return true; }
+      function seg(i) {
+        if (!live()) return Promise.resolve();
+        if (paused) { P.lifecycle.pausedPlayBlocked++; cur.resumeChunk = function () { seg(i).catch(fail); }; return Promise.resolve(); }
+        if (i !== expectedIdx) { P.lifecycle.unexpectedChunkIdx++; return Promise.resolve(); }
+        var pt = parts[i], last = i === parts.length - 1; cur.idx = i;
+        return gate(u.voice).then(function () { if (!live()) throw new Error("stale"); var p = getWav(u.voice.piperId, pt); if (i === 0) flushPf(); return p; }).then(function (wav) {
+          if (!live()) return;
+          return getBuf(itemKey(u.voice.piperId, pt), wav).then(function (buf) {
+            if (!live()) return;
+            function play() {
+            if (!live()) return;
+            if (paused) { P.lifecycle.pausedPlayBlocked++; waitStop(); cur.resumeChunk = play; return; }
+            var src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = u.rate || 1; src.connect(ctx.destination); cur.src = src;
+            P.lastDur = buf.duration; var ended = false; src.onended = function () {
+              if (ended) { P.lifecycle.duplicateLifecycleEvent++; return; } ended = true;
+              if (!live()) return; cur.src = null;
+              function advance() { if (!live()) return; expectedIdx = i + 1; if (!last) { waitStart(my); seg(i + 1).catch(fail); return; } terminal = true; P.lifecycle.ends++; ev("end"); cur = null; if (u.onend) u.onend({}); }
+              if (paused) { P.lifecycle.pausedPlayBlocked++; cur.resumeChunk = advance; return; } advance();
+            };
+            var go = ctx.state === "suspended" && !paused ? ctx.resume() : Promise.resolve(); P.ctxAtStart = ctx.state; if (paused) { ctx.suspend(); } src.start(); waitStop(); ev("start", { dur: buf.duration, part: i }); if (i === 0) { if (started) { P.lifecycle.duplicateLifecycleEvent++; } else { started = true; P.lifecycle.starts++; if (u.onstart) u.onstart({}); } }
+            }
+            play();
+          });
         });
-      }).catch(function (e) { if (my === gen) { awaitingGet = false; pendingPf = null; } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed" }); return; } if (e && e.message === "stale") return; UI.fail("Piper stopped: " + String(e && e.message || e).slice(0, 80) + "."); ev("error", String(e && e.message || e)); if (u.onerror) u.onerror({ error: "piper-failed" }); });
+      }
+      function fail(e) { if (e && e.message === "stale") { markStale(); return; } if (my !== gen || terminal) { markStale(); return; } terminal = true; P.lifecycle.errors++; if (my === gen) { awaitingGet = false; pendingPf = null; waitStop(); } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed" }); return; } if (e && e.message === "stale") return; UI.fail("Piper stopped: " + String(e && e.message || e).slice(0, 80) + "."); ev("error", String(e && e.message || e)); if (u.onerror) u.onerror({ error: "piper-failed" }); }
+      seg(0).catch(fail);
     },
-    prefetch: prefetch,
+    prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,
+    __dbg: { cacheKeys: function () { return cache.map(function (e) { return e.key; }); }, waiting: function () { return waiting.map(function (j) { return { text: j.text, prefetch: j.prefetch }; }); }, running: function () { return running; }, done: function () { return { parents: Array.from(new Set(Array.from(done.keys()).map(parentKey))).length, keys: Array.from(done.keys()), bytes: doneBytes, maxEntries: DONE_MAX, maxBytes: DONE_BYTES }; }, P: P },
     piperStored: function (v) { return v && v.piperId ? UI.stored(v.piperId) : Promise.resolve(false); },
-    cancel: function () { native.cancel(); awaitingGet = false; pendingPf = null; cache = null; killPending(); abortRunning(); gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") ctx.resume(); ev("cancel"); },
+    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; killPending(); abortRunning(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") ctx.resume(); ev("cancel"); },
+    /* Live rate for the current Piper sentence: only the playback speed of the source changes (the audio and the cache are rate-independent). Returns false when there is no current Piper utterance or playback is paused, so the engine falls back to its existing restart. */
+    setLiveRate: function (rate) { if (!cur || paused || !cur.u || !cur.u.voice || !cur.u.voice.piperId) return false; var r = Number(rate); if (!(r > 0)) return false; cur.u.rate = r; if (cur.src) { try { cur.src.playbackRate.value = r; } catch (e) { return false; } } P.pf.liveRate = (P.pf.liveRate || 0) + 1; return true; },
     pause: function () { native.pause(); if (cur) { paused = true; if (ctx) ctx.suspend(); ev("pause"); } },
-    resume: function () { native.resume(); if (paused) { paused = false; if (ctx) ctx.resume(); ev("resume"); } },
+    resume: function () { native.resume(); if (paused) { paused = false; if (ctx) ctx.resume(); var nextChunk = cur && cur.resumeChunk; if (nextChunk) { cur.resumeChunk = null; nextChunk(); } ev("resume"); } },
     get speaking() { return !!cur || native.speaking; }, get pending() { return native.pending; }, get paused() { return paused || native.paused; },
     addEventListener: function () { return native.addEventListener.apply(native, arguments); }, removeEventListener: function () { return native.removeEventListener.apply(native, arguments); }
   };
