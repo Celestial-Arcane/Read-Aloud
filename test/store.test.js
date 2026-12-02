@@ -33,7 +33,7 @@ test("fileKey is name+size only", () => {
 test("settings round-trip through the memory backend", async () => {
   await new Promise((r) => Store.saveSettings({ rate: 1.4, pitch: 0.9, voiceURI: "v://x" }, r));
   const s = await new Promise((r) => Store.loadSettings(r));
-  assert.deepEqual(s, { rate: 1.4, pitch: 0.9, voiceURI: "v://x", onlineOptIn: false });
+  assert.deepEqual(s, { rate: 1.4, pitch: 0.9, voiceURI: "v://x", onlineOptIn: false, lang: null, manualLang: null });
 });
 
 test("position round-trip and clearAll", async () => {
@@ -75,4 +75,21 @@ test("partial saves preserve voice choice and opt-in", async () => {
   const s = await new Promise((r) => Store.loadSettings(r));
   assert.equal(s.voiceURI, "v://z", "rate-only save must not clear the voice");
   assert.equal(s.onlineOptIn, true, "rate-only save must not clear the opt-in");
+});
+
+test("language mode persists, only allow-listed values, partial saves keep it, clearAll removes it", async () => {
+  await new Promise((r) => Store.saveSettings({ lang: "fr-FR", manualLang: "fr-FR" }, r));
+  await new Promise((r) => Store.saveSettings({ rate: 1.2 }, r)); // partial save leaves the language untouched
+  let s = await new Promise((r) => Store.loadSettings(r));
+  assert.equal(s.lang, "fr-FR"); assert.equal(s.manualLang, "fr-FR"); assert.equal(s.rate, 1.2);
+  await new Promise((r) => Store.saveSettings({ lang: "auto" }, r)); // Auto keeps the last manual language
+  s = await new Promise((r) => Store.loadSettings(r));
+  assert.equal(s.lang, "auto"); assert.equal(s.manualLang, "fr-FR");
+  await new Promise((r) => Store.saveSettings({ lang: "xx-XX", manualLang: "auto" }, r)); // invalid values clear, auto is never a manual language
+  s = await new Promise((r) => Store.loadSettings(r));
+  assert.equal(s.lang, null); assert.equal(s.manualLang, null);
+  await new Promise((r) => Store.saveSettings({ lang: "ar-MA", manualLang: "ar-MA" }, r));
+  await new Promise((r) => Store.clearAll(r));
+  s = await new Promise((r) => Store.loadSettings(r));
+  assert.equal(s.lang, null); assert.equal(s.manualLang, null);
 });
