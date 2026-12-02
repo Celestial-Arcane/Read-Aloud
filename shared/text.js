@@ -94,6 +94,28 @@
     return "en";
   }
 
+  // Same verdict as detectLanguage plus a confidence flag, so a caller can tell
+  // "detected" from "guessed". Not confident: very short text, a French verdict
+  // that rests on accent letters alone or on weak word evidence (Old English
+  // letters such as ae and oe look like French accents), English with no English
+  // function word at all, or English with more French than English function words. detectLanguage itself is unchanged
+  // (the sentence segmenter uses it).
+  function detectLanguageConfidence(text, arabicShare) {
+    // Decomposed accents (e + combining mark) would hide French evidence: judge the composed form.
+    if (typeof text.normalize === "function") text = text.normalize("NFC");
+    var lang = detectLanguage(text, arabicShare);
+    var letters = (text.match(/\p{L}/gu) || []).length;
+    if (letters < 12) return { lang: lang, confident: false };
+    if (lang === "ar") return { lang: lang, confident: true };
+    var low = text.toLowerCase();
+    var accents = (text.match(/[àâçéèêëîïôûùüÿœæÀÂÇÉÈÊËÎÏÔÛÙÜŸŒÆ]/g) || []).length;
+    var fr = (low.match(/\b(le|la|les|des|une|est|dans|pour|avec|sont|nous|vous|ils|elle|qui|que|pas|sur|mais|ou|où|et|du|au|aux|ce|cette|ces|il|je|tu|de|en|un)\b/g) || []).length;
+    var en = (low.match(/\b(the|and|is|are|was|were|of|to|in|that|it|for|with|as|on|this|have|has|not|but)\b/g) || []).length;
+    if (lang === "fr") return { lang: lang, confident: (fr >= 3 && fr > en * 1.5) || (accents >= 2 && fr >= 2 && fr > en) };
+    // English needs positive evidence: no listed English or French word at all is not a confident verdict.
+    return { lang: lang, confident: en >= 1 && en >= fr };
+  }
+
   var segmenters = {};
   function getSegmenter(lang) {
     if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") return null;
@@ -335,6 +357,7 @@
 
   return {
     detectLanguage: detectLanguage,
+    detectLanguageConfidence: detectLanguageConfidence,
     wordStartAt: wordStartAt,
     splitColumns: splitColumns,
     splitOnScriptSwitch: splitOnScriptSwitch,

@@ -23,7 +23,27 @@
     RAStore.saveSettings({ rate: currentRate() });
   });
 
+  var langSel = document.getElementById("lang");
+  var langState = document.getElementById("lang-state");
+  // The saved language mode (Auto or a manual language) stays until the user changes it.
+  var manualLang = null;
+  function showLangState(extra) {
+    var label = langSel.options[langSel.selectedIndex] ? langSel.options[langSel.selectedIndex].textContent : "";
+    langState.textContent = langSel.value === "auto" ? "Language: Auto (detected from the text each time)" : "Language: " + label + " (manual)";
+    if (extra) langState.textContent += ". " + extra;
+  }
+  langSel.addEventListener("change", function () {
+    var o = { lang: langSel.value };
+    if (langSel.value !== "auto") { manualLang = langSel.value; o.manualLang = langSel.value; }
+    RAStore.saveSettings(o);
+    showLangState();
+  });
+  showLangState();
+
   RAStore.loadSettings(function (s) {
+    if (s.lang && langSel.querySelector('option[value="' + s.lang + '"]')) langSel.value = s.lang;
+    manualLang = s.manualLang;
+    showLangState();
     if (s.rate !== null) {
       rateInput.value = String(s.rate);
       rateValue.textContent = s.rate.toFixed(1) + "×";
@@ -111,12 +131,13 @@
         return;
       }
       injectReader(tab.id).then(function () {
-        return chrome.tabs.sendMessage(tab.id, { type: type, rate: currentRate(), lang: document.getElementById("lang").value });
+        return chrome.tabs.sendMessage(tab.id, { type: type, rate: currentRate(), lang: langSel.value, prefLang: manualLang || undefined });
       }).then(function (resp) {
         if (!resp) {
           setStatus("No response from the page. Try reloading the tab.", true);
         } else if (resp.ok) {
-          setStatus("Reading " + resp.sentences + " sentences" + (resp.langLabel ? " in " + resp.langLabel + (resp.detected ? " (detected)" : "") : "") + ".");
+          setStatus("Reading " + resp.sentences + " sentences" + (resp.langLabel ? " in " + resp.langLabel + (resp.detected ? " (detected)" : "") : "") + "." +
+            (resp.uncertain ? " The language could not be detected with confidence, so " + resp.langLabel + (resp.fromPref ? " (your last choice)" : " (the default)") + " was used. Pick a language above to change it." : ""));
         } else if (resp.lang && resp.lang !== "en-US" && (resp.reason === "no-lang-voice" || resp.reason === "no-local-voice")) {
           setStatus(resp.onlineCount > 0
             ? "Only online voices are available for " + resp.langLabel + ", and none is chosen yet, so nothing was read. Open the PDF/text reader and choose a voice there first."

@@ -408,7 +408,8 @@
       var online = voices.filter(function (v) { return v.localService === false && window.RATTS.voiceMatches(v, lang); })[0];
       if (online) { choice = { voice: online }; usedOnline = true; }
     }
-    if (!choice.voice && voices.length) {
+    // Refuse whenever no voice fits, including when the browser reports no voices at all.
+    if (!choice.voice) {
       sel.value = currentLang;
       toast("No voice for " + LANG_LABELS[lang] + " is installed, so the reading language was not changed.");
       return;
@@ -480,9 +481,19 @@
   // Language for this reading: the popup's explicit choice, or detected from
   // the text when the popup says "auto". No message language means English
   // (United States), as before. Detection happens only when reading starts.
-  function resolveLang(text, requested) {
-    if (requested === "auto") return { lang: DETECTED[window.RAText.detectLanguage(text, 0.5)] || "en-US", detected: true };
-    return { lang: LANG_LABELS[requested] ? requested : "en-US", detected: false };
+  // Auto with an uncertain detection (very short text, Old English letters that
+  // look like French accents, mixed evidence) does not guess a language from
+  // the text: it uses the user's last manual language when there is one, else
+  // English, and says so (uncertain: true). A manual choice is never overridden
+  // and runs no detection.
+  function resolveLang(text, requested, pref) {
+    if (requested === "auto") {
+      var d = window.RAText.detectLanguageConfidence(text, 0.5);
+      if (d.confident) return { lang: DETECTED[d.lang] || "en-US", detected: true };
+      var p = LANG_LABELS[pref] ? pref : "en-US";
+      return { lang: p, detected: false, uncertain: true, fromPref: p === pref };
+    }
+    return { lang: LANG_LABELS[requested] ? requested : "en-US", detected: false, manual: LANG_LABELS[requested] ? true : false };
   }
 
   // ---- Piper through the extension's offscreen host (prototype) ----
@@ -504,8 +515,8 @@
     return proxy;
   }
 
-  function startReading(text, rate, cb, requestedLang, fromPoint) {
-    var pick = resolveLang(text, requestedLang);
+  function startReading(text, rate, cb, requestedLang, fromPoint, prefLang) {
+    var pick = resolveLang(text, requestedLang, prefLang);
     currentLang = pick.lang;
     var existingSel = barShadow && barShadow.getElementById("readaloud-lang"); if (existingSel) existingSel.value = currentLang;
     var sentences = window.RAText.splitIntoSentences(text);
@@ -541,7 +552,7 @@
       function playAt(i) {
         var ok = engine.play(i);
         if (ok) ensureControlBar().update(engine.getState());
-        cb({ ok: ok, sentences: sentences.length, lang: pick.lang, langLabel: LANG_LABELS[pick.lang], detected: pick.detected });
+        cb({ ok: ok, sentences: sentences.length, lang: pick.lang, langLabel: LANG_LABELS[pick.lang], detected: pick.detected, uncertain: !!pick.uncertain, fromPref: !!pick.fromPref });
       }
       // Resume where this page was last read (origin+path key, no query).
       // Look the position up BEFORE playing so a resumed read never blips
@@ -656,6 +667,12 @@
     return text ? { text: text, startsAtWord: start >= 0 } : { error: "not-in-text" };
   }
 
+  function withStoredLang(msg, go) {
+    if (msg && msg.lang && msg.lang !== "stored") { go(msg.lang, msg.prefLang); return; }
+    if (!window.RAStore || !RAStore.loadSettings) { go("en-US"); return; }
+    RAStore.loadSettings(function (st) { go(st.lang || "en-US", st.manualLang || undefined); });
+  }
+
   function readFromPoint(msg, cb) {
     if (msg && msg.inFrame) {
       toast("Read from here does not work inside an embedded frame. Right-click the page text outside it.");
@@ -670,12 +687,15 @@
       cb({ ok: false, reason: res.error });
       return;
     }
-    startReading(res.text, msg.rate, function (r) {
-      if (!r.ok) toast(r.reason === "no-lang-voice" ? "No voice for " + (r.langLabel || "this language") + ". Installed voice languages: " + (r.installed || "none") + "."
-        : r.reason === "voice-unavailable" ? voiceUnavailableMsg(r)
-        : "ReadAloud could not start reading here (" + r.reason + ").");
-      cb(r);
-    }, msg.lang || "en-US", true);
+    // lang "stored" (the context menu): the user's saved language mode, English when none.
+    withStoredLang(msg, function (lang, pref) {
+      startReading(res.text, msg.rate, function (r) {
+        if (!r.ok) toast(r.reason === "no-lang-voice" ? "No voice for " + (r.langLabel || "this language") + ". Installed voice languages: " + (r.installed || "none") + "."
+          : r.reason === "voice-unavailable" ? voiceUnavailableMsg(r)
+          : "ReadAloud could not start reading here (" + r.reason + ").");
+        cb(r);
+      }, lang, true, pref);
+    });
   }
 
   // In an isolated content-script world chrome.runtime is always present;
@@ -685,7 +705,7 @@
     switch (msg.type) {
       case "READ_PAGE": {
         var text = extractPageText();
-        startReading(text, msg.rate, sendResponse, msg.lang);
+        startReading(text, msg.rate, sendResponse, msg.lang, false, msg.prefLang);
         break;
       }
       case "READ_SELECTION": {
@@ -693,7 +713,7 @@
         if (!sel || sel.trim().length < 2) {
           sendResponse({ ok: false, reason: "no-selection" });
         } else {
-          startReading(sel, msg.rate, sendResponse, msg.lang);
+          startReading(sel, msg.rate, sendResponse, msg.lang, false, msg.prefLang);
         }
         break;
       }
