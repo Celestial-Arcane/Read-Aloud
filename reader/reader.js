@@ -51,7 +51,7 @@ function updateVoiceNotice(choice) {
   } else if (choice.needsChoice) {
     lines.push("Only online voices are available for this language. Choose a voice from the list to start reading; spoken text for an online voice is sent to your browser's or system's voice provider.");
   } else if (choice.noLangVoice) {
-    const names = langSelect.options[langSelect.selectedIndex] ? langSelect.options[langSelect.selectedIndex].textContent : voiceLang;
+    const names = langName(voiceLang);
     const have = [...new Set((window.speechSynthesis ? window.speechSynthesis.getVoices() : []).map((v) => v.lang))].sort().join(", ");
     lines.push(`No voice for ${names} is available in this browser or system, so playback is paused and no other voice is substituted. ` +
       (have ? `Voice languages installed: ${have}. ` : "") + "Add a voice for this language in your system speech settings, or choose another language.");
@@ -492,16 +492,31 @@ cancelOcrBtn.addEventListener("click", async () => {
 // has no voice for that language the notice says so; no other voice is used.
 const DETECTED_LANG = { en: "en-US", ar: "ar-MA", fr: "fr-FR" };
 let langNote = "";
+let autoMode = false; // the Language control is on Auto: detection picks the language for each loaded document
+let manualLang = null; // the user's last manual language (saved), used when detection is uncertain
+let docText = ""; // text of the loaded document, kept so choosing Auto can detect it without reloading
+function langName(l) { const o = [...langSelect.options].find((x) => x.value === l); return o ? o.textContent : l; }
 function applyDetectedLanguage(text, name) {
   langNote = "";
+  docText = text;
   if (userChoseLang) return;
-  const target = DETECTED_LANG[RAText.detectLanguage(text, 0.5)] || "en-US";
+  const d = RAText.detectLanguageConfidence(text, 0.5);
   const cur = voiceLang === "en" ? "en-US" : voiceLang;
-  if (target === cur) return;
+  if (!d.confident) {
+    // Detection is not sure: never guess from the text. Keep the language in use
+    // (the saved manual language when there is one, else the current one, English by default).
+    const keep = manualLang || cur;
+    langNote = "The language of " + name + " could not be detected with confidence, so " + langName(keep) + " is used. Change it with the Language control.";
+    if (keep !== cur) { voiceLang = keep; if (!autoMode) langSelect.value = keep; savedVoiceURI = null; }
+    populateVoices();
+    return;
+  }
+  const target = DETECTED_LANG[d.lang] || "en-US";
+  if (target === cur) { updateVoiceNotice(voiceChoice()); return; } // same language as before: drop the previous document's note from the screen
   voiceLang = target;
-  langSelect.value = target;
+  if (!autoMode) langSelect.value = target;
   savedVoiceURI = null;
-  langNote = "Detected " + langSelect.options[langSelect.selectedIndex].textContent + " in " + name + ". Change it with the Language control.";
+  langNote = "Detected " + langName(target) + " in " + name + ". Change it with the Language control.";
   populateVoices();
 }
 
@@ -555,6 +570,7 @@ async function handleFile(file) {
 // interface says the new file could not be read (B15).
 function resetDocument() {
   truncatedAt = -1; markedEl = null;
+  docText = "";
   sentences = [];
   sentenceEls = [];
   currentFileKey = null;
@@ -655,9 +671,19 @@ function populateVoices() {
 
 const langSelect = document.getElementById("language");
 langSelect.addEventListener("change", (e) => {
-  userChoseLang = true; langNote = ""; autoVoiceURI = null; voiceTouched = false; // manual choice wins over document detection from now on
-  voiceLang = e.target.value;
+  autoVoiceURI = null; voiceTouched = false;
   savedVoiceURI = null;
+  if (e.target.value === "auto") {
+    // Back to Auto: detection applies again (to the loaded document, if any). The playing queue is not touched.
+    autoMode = true; userChoseLang = false; langNote = "";
+    RAStore.saveSettings({ lang: "auto" });
+    if (docText) applyDetectedLanguage(docText, "this document"); else populateVoices();
+    return;
+  }
+  autoMode = false; userChoseLang = true; langNote = ""; // manual choice wins over document detection from now on
+  voiceLang = e.target.value;
+  manualLang = e.target.value;
+  RAStore.saveSettings({ lang: e.target.value, manualLang: e.target.value });
   populateVoices();
 });
 
@@ -773,6 +799,10 @@ RAStore.loadSettings((s) => {
     engine.setPitch(s.pitch);
   }
   if (s.voiceURI) savedVoiceURI = s.voiceURI;
+  manualLang = s.manualLang;
+  // Saved language mode: a manual language stays selected; Auto stays on Auto. Nothing saved: today's behaviour.
+  if (s.lang === "auto") { autoMode = true; langSelect.value = "auto"; }
+  else if (s.lang) { userChoseLang = true; voiceLang = s.lang; langSelect.value = s.lang; }
   populateVoices();
 });
 
