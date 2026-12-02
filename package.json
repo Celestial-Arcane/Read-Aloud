@@ -6,7 +6,7 @@
     "test": "test"
   },
   "scripts": {
-    "test": "node --test test/text.test.js test/engine.test.js test/store.test.js test/voices.test.js test/segmenter.test.js test/split-long.test.js",
+    "test": "node --test test/text.test.js test/engine.test.js test/store.test.js test/voices.test.js test/segmenter.test.js test/split-long.test.js test/language-confidence.test.js",
     "test:e2e": "node test/e2e.test.js",
     "test:ocr": "node test/ocr-e2e.js",
     "lint": "web-ext lint --source-dir=. --ignore-files node_modules test package.json package-lock.json chromium"
