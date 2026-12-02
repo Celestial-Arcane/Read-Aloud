@@ -69,6 +69,8 @@
     return out;
   }
 
+  var LANG_MODES = ["auto", "en-US", "fr-FR", "ar-MA", "en"];
+
   var Store = {
     MAX_POSITIONS: MAX_POSITIONS,
     pageKey: pageKey,
@@ -80,7 +82,9 @@
           rate: typeof s.rate === "number" ? s.rate : null,
           pitch: typeof s.pitch === "number" ? s.pitch : null,
           voiceURI: typeof s.voiceURI === "string" ? s.voiceURI : null,
-          onlineOptIn: s.onlineOptIn === true
+          onlineOptIn: s.onlineOptIn === true,
+          lang: LANG_MODES.indexOf(s.lang) >= 0 ? s.lang : null,
+          manualLang: LANG_MODES.indexOf(s.manualLang) > 0 ? s.manualLang : null
         });
       });
     },
@@ -97,6 +101,15 @@
         if ("voiceURI" in settings) {
           if (typeof settings.voiceURI === "string") s.voiceURI = settings.voiceURI;
           else delete s.voiceURI;
+        }
+        // lang: the language mode (auto or a manual language); manualLang: the
+        // last manual pick, used when automatic detection is uncertain. Only
+        // allow-listed values are stored; null clears.
+        if ("lang" in settings) {
+          if (LANG_MODES.indexOf(settings.lang) >= 0) s.lang = settings.lang; else delete s.lang;
+        }
+        if ("manualLang" in settings) {
+          if (LANG_MODES.indexOf(settings.manualLang) > 0) s.manualLang = settings.manualLang; else delete s.manualLang;
         }
         if ("onlineOptIn" in settings) s.onlineOptIn = settings.onlineOptIn === true;
         setArea({ settings: s }, cb);
