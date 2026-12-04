@@ -61,7 +61,8 @@
     if (FF_LOCAL) return ensureHostLocal();
     return chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [hostUrl()] }).then(function (c) {
       if (c.length) return false;
-      if (!creating) creating = chrome.offscreen.createDocument({ url: HOST_PATH, reasons: ["AUDIO_PLAYBACK"], justification: "Play the Piper speech for the page being read aloud" }).then(function () { creating = null; }, function (e) { creating = null; throw e; });
+      // WORKERS: the AUDIO_PLAYBACK reason kills the document after 30 s without audio, which a long first synthesis does not survive; the host asks for an explicit close when idle.
+      if (!creating) creating = chrome.offscreen.createDocument({ url: HOST_PATH, reasons: ["WORKERS"], justification: "Run the Piper speech worker for the page being read aloud" }).then(function () { creating = null; }, function (e) { creating = null; throw e; });
       return creating.then(function () { return true; });
     });
   }
@@ -93,6 +94,8 @@
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg || !sender || sender.id !== chrome.runtime.id) return;
     if (msg.ra === "piper-probe") { if (sender.tab) sendResponse({ ok: !!router, host: !!router, kind: FF_LOCAL ? "event-page-iframe" : "offscreen" }); return; } // lets the page know whether a host exists in this browser
+    if (msg.ra === "piper-host-keepalive") { if (!sender.tab) { try { sendResponse({ ok: true }); } catch (e) {} } return; } // long-synthesis keepalive from the host: traffic only, nothing routed
+    if (msg.ra === "piper-host-idle") { if (!sender.tab && chrome.offscreen && chrome.offscreen.closeDocument && chrome.storage && chrome.storage.session) { chrome.storage.session.get("raPiperSessions").then(function (r) { if (r && r.raPiperSessions && Object.keys(r.raPiperSessions).length) return; try { var cp = chrome.offscreen.closeDocument(); if (cp && cp.catch) cp.catch(function () {}); } catch (e) {} }, function () {}); } return; } // close the WORKERS-reason document only when no session survives (session storage is restored after an SW restart, so a live read always blocks the close)
     if (!router) return;
     if (msg.ra === "piper") ready.then(function () { router.onPage(msg, sender); });
     else if (msg.ra === "piper-host-ev") ready.then(function () { router.onHostEvent(msg, sender); });
