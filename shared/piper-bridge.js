@@ -82,7 +82,7 @@
       function live() { var c = sessions[k]; return c && c === s && c.epochToken === epochToken && c.sid === sid && c.seq === mine && !terminal; }
       u.onstart = function () { if (didStart) return; didStart = true; if (live()) env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "start" }, s.documentId || null); };
       u.onend = function () { if (!live()) return; terminal = true; env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "end" }, s.documentId || null); };
-      u.onerror = function (e) { if (!live()) return; terminal = true; env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "error", error: (e && e.error) === "interrupted" ? "interrupted" : "piper-failed" }, s.documentId || null); };
+      u.onerror = function (e) { if (!live()) return; terminal = true; env.emit(s.tabId, s.frameId, { ra: "piper-ev", sid: sid, seq: mine, ev: "error", error: (e && e.error) === "interrupted" ? "interrupted" : (e && e.notstored) ? "piper-not-stored" : "piper-failed" }, s.documentId || null); };
       env.synth.speak(u);
       return { ok: true };
     }

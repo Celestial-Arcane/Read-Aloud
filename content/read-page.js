@@ -363,6 +363,21 @@
     langSel.addEventListener("change", function () { changeLang(langSel.value, langSel); });
     bar.appendChild(langSel);
 
+    // Visible voice choice for page reading (G1): the Piper voices this page's
+    // language can use plus the installed system voices for it. The pick is
+    // saved (shared with the reader and the popup) and applies live; a voice
+    // that cannot play here is refused with a notice, never silently replaced.
+    voiceSel = document.createElement("select");
+    voiceSel.id = "readaloud-voice";
+    voiceSel.className = "lang"; // same styling and collapsed-bar behavior as the language select
+    voiceSel.title = "Reading voice";
+    voiceSel.setAttribute("aria-label", "Reading voice");
+    voiceSel.addEventListener("change", function () { changeVoice(voiceSel.value); });
+    bar.appendChild(voiceSel);
+    if (window.RAStore && RAStore.loadSettings) RAStore.loadSettings(function (st) { barSettings = st || {}; rebuildVoiceSel(); });
+    if (window.speechSynthesis && speechSynthesis.addEventListener) speechSynthesis.addEventListener("voiceschanged", rebuildVoiceSel);
+    rebuildVoiceSel();
+
     // Collapse: same contract as the reader player — collapsed shows ONLY the
     // transport (play/pause, previous, next, stop) plus this expand arrow.
     // View-local, not saved.
@@ -414,11 +429,15 @@
       toast("No voice for " + LANG_LABELS[lang] + " is installed, so the reading language was not changed.");
       return;
     }
+    // A language pick that will proceed returns to a system voice; only now drop Piper, so a refused change (above) leaves the Piper read untouched. A Piper voice is re-picked from the voice selector.
+    if (piperActive) { piperActive = false; piperWdClear(); if (engine.useSynth) engine.useSynth(null); }
     // The notice comes first: setVoice may restart the current sentence at once.
     if (usedOnline) toast("Reading in " + LANG_LABELS[lang] + " with an online voice: spoken text is sent to your browser's or system's voice provider.");
     currentLang = lang;
     engine.setLang(lang);
     if (choice.voice) engine.setVoice(choice.voice);
+    currentVoiceURI = choice.voice ? choice.voice.voiceURI : "";
+    rebuildVoiceSel();
   }
 
   function removeControlBar() {
@@ -426,6 +445,7 @@
     if (controlBar && controlBar.parentNode) controlBar.parentNode.removeChild(controlBar);
     controlBar = null;
     barShadow = null;
+    voiceSel = null;
   }
 
   /*
@@ -504,18 +524,91 @@
   };
   function PUtter(text) { this.text = text; this.voice = null; this.lang = ""; this.rate = 1; this.pitch = 1; this.volume = 1; }
   var proxy = null;
+  var piperActive = false, piperWd = null, currentVoiceURI = "", lastErrToast = 0, barSettings = null, voiceSel = null;
+  // Piper-path start watchdog (page side): the proxy facade exposes no speaking/pending, so the engine's own watchdog never arms for it. 60s without progress while Piper owns the read means a silent stall: stop and say so.
+  function piperWdClear() { if (piperWd) { clearTimeout(piperWd); piperWd = null; } }
+  function piperWdArm() {
+    if (!piperActive) return;
+    piperWdClear();
+    piperWd = setTimeout(function () {
+      piperWd = null;
+      try { if (engine) engine.stop(); } catch (e) {}
+      toast("Piper did not start reading. Try again, or choose another voice.");
+    }, 60000);
+  }
   function piperProxy() {
     if (proxy) return proxy;
     if (!window.RAPiperBridge || typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage || !chrome.runtime.onMessage) return null;
     var bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
     var sid = Array.prototype.map.call(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
-    proxy = window.RAPiperBridge.createProxy({ onHostLost: function () { toast("Piper reading stopped: the browser paused or restarted ReadAloud in the background. Right-click the text and choose Read from here to start again."); }, onClosed: function () { try { if (engine) engine.stop(); } catch (e) {} removeControlBar(); clearHighlight(); }, newSid: function () { return sid; }, send: function (m) { try { var p = chrome.runtime.sendMessage(m); if (p && p.catch) p.catch(function () {}); } catch (e) {} } });
-    chrome.runtime.onMessage.addListener(function (msg, sender, reply) { if (!sender || sender.id !== chrome.runtime.id || sender.tab || !msg) return; if (msg.ra === "piper-ev") proxy.deliver(msg); else if (msg.ra === "piper-ping" && msg.sid === sid) { try { reply({ ok: true, sid: sid }); } catch (e) {} } });
+    proxy = window.RAPiperBridge.createProxy({ onHostLost: function () { piperWdClear(); toast("Piper reading stopped unexpectedly. Right-click the text and choose Read from here to start again."); }, onClosed: function () { piperWdClear(); toast("Reading stopped: another tab started reading."); try { if (engine) engine.stop(); } catch (e) {} removeControlBar(); clearHighlight(); }, newSid: function () { return sid; }, send: function (m) { try { var p = chrome.runtime.sendMessage(m); if (p && p.catch) p.catch(function () {}); } catch (e) {} } });
+    chrome.runtime.onMessage.addListener(function (msg, sender, reply) { if (!sender || sender.id !== chrome.runtime.id || sender.tab || !msg) return; if (msg.ra === "piper-ev") { if (msg.ev === "working") { piperWdArm(); return; } proxy.deliver(msg); } else if (msg.ra === "piper-ping" && msg.sid === sid) { try { reply({ ok: true, sid: sid }); } catch (e) {} } });
     window.addEventListener("pagehide", function () { try { proxy.close(); } catch (e) {} });
     return proxy;
   }
 
+  function rebuildVoiceSel() {
+    if (!voiceSel) return;
+    var voices = (window.speechSynthesis && speechSynthesis.getVoices ? speechSynthesis.getVoices() : []) || [];
+    var onlineOK = !!(barSettings && barSettings.onlineOptIn); // online voices are listed only after the reader's online opt-in
+    voiceSel.textContent = "";
+    if (currentLang === "en-US") Object.keys(PIPER_WEB).forEach(function (uri) { var op = document.createElement("option"); op.value = uri; op.textContent = PIPER_WEB[uri].name + " (local AI)"; voiceSel.appendChild(op); });
+    voices.forEach(function (v) {
+      if (v.localService === false && !onlineOK) return;
+      if (!window.RATTS || !RATTS.voiceMatches || !RATTS.voiceMatches(v, currentLang)) return;
+      var op = document.createElement("option"); op.value = v.voiceURI; op.textContent = v.name; voiceSel.appendChild(op);
+    });
+    // Keep the active pick visible (and selected) even when the browser has not listed it yet.
+    if (currentVoiceURI) {
+      var found = false;
+      for (var i = 0; i < voiceSel.options.length; i++) if (voiceSel.options[i].value === currentVoiceURI) { found = true; break; }
+      if (!found) { var op0 = document.createElement("option"); op0.value = currentVoiceURI; op0.textContent = PIPER_WEB[currentVoiceURI] ? PIPER_WEB[currentVoiceURI].name + " (local AI)" : currentVoiceURI; voiceSel.appendChild(op0); }
+      voiceSel.value = currentVoiceURI;
+    }
+  }
+
+  function changeVoice(uri) {
+    if (!engine || !uri || uri === currentVoiceURI) return;
+    if (PIPER_WEB[uri]) {
+      if (currentLang !== "en-US" || !piperProxy()) { rebuildVoiceSel(); toast("Piper voices read English (US) pages only."); return; }
+      var att = readAttempt; // Stop or a newer read ends this voice change: a late probe answer must not toast or switch voice
+      var settled = false, done = function (ok) {
+        if (settled) return; settled = true;
+        if (att !== readAttempt) return;
+        if (!ok) { rebuildVoiceSel(); toast("The Piper voice couldn't be reached on this page. Try again, or choose another voice."); return; }
+        piperActive = true;
+        piperProxy().reactivate();
+        engine.useSynth(piperProxy(), PUtter);
+        engine.setLang(currentLang);
+        engine.setVoice(PIPER_WEB[uri]);
+        currentVoiceURI = uri;
+        if (window.RAStore && RAStore.saveSettings) RAStore.saveSettings({ voiceURI: uri });
+        rebuildVoiceSel();
+      };
+      try { var pr = chrome.runtime.sendMessage({ ra: "piper-probe" }); if (pr && pr.then) pr.then(function (r) { done(!!(r && r.ok)); }, function () { done(false); }); else done(false); } catch (e) { done(false); }
+      setTimeout(function () { done(false); }, 1500);
+      return;
+    }
+    var voices = (speechSynthesis.getVoices ? speechSynthesis.getVoices() : []) || [], v = null;
+    for (var i = 0; i < voices.length; i++) if (voices[i].voiceURI === uri) { v = voices[i]; break; }
+    if (!v) { rebuildVoiceSel(); toast("That voice isn't available right now. The list was refreshed."); return; }
+    piperActive = false; piperWdClear();
+    if (engine.useSynth) engine.useSynth(null);
+    engine.setLang(currentLang);
+    engine.setVoice(v);
+    currentVoiceURI = uri;
+    if (window.RAStore && RAStore.saveSettings) RAStore.saveSettings({ voiceURI: uri });
+    rebuildVoiceSel();
+  }
+
+  // Attempt counter: every READ_* starts a new attempt and STOP ends whichever
+  // attempt is pending. Async voice/probe callbacks capture the attempt and
+  // no-op when it is stale, so a late refusal toast or begin() from an older
+  // attempt cannot fire after Stop or into a newer attempt.
+  var readAttempt = 0;
   function startReading(text, rate, cb, requestedLang, fromPoint, prefLang) {
+    var attempt = ++readAttempt;
+    var attemptAlive = function () { return attempt === readAttempt; };
     var pick = resolveLang(text, requestedLang, prefLang);
     currentLang = pick.lang;
     var existingSel = barShadow && barShadow.getElementById("readaloud-lang"); if (existingSel) existingSel.value = currentLang;
@@ -527,9 +620,11 @@
         var bar = ensureControlBar();
         bar.update(st);
         updateHighlight(st);
-        if (st.state === "idle") { removeControlBar(); clearHighlight(); if (proxy) proxy.close(); }
+        if (st.state === "speaking") piperWdArm(); else piperWdClear(); // never fires while paused or idle
+        if (st.state === "idle") { piperActive = false; removeControlBar(); clearHighlight(); if (proxy) proxy.close(); } // piperActive=false: a late host "working" event after Stop must not re-arm the start watchdog
       });
       engine.on("progress", function (st) {
+        piperWdArm();
         if (controlBar) controlBar.update(st);
         updateHighlight(st);
         if (window.RAStore && st.state !== "idle") {
@@ -542,7 +637,15 @@
           }
         }
       });
-      engine.on("end", function () { removeControlBar(); clearHighlight(); });
+      engine.on("end", function () { piperWdClear(); removeControlBar(); clearHighlight(); });
+      engine.on("error", function (e) {
+        piperWdClear();
+        var code = (e && e.error) || "unknown", now = Date.now();
+        if (now - lastErrToast < 10000) return; // one message per burst, never a stack of toasts
+        lastErrToast = now;
+        if (code === "piper-not-stored") toast("Open the Read Aloud page, choose the voice, press Download now, then read from here again.");
+        else toast("Reading stopped (" + code + "). Try again, or choose another voice.");
+      });
     }
     mapSentencesToBlocks(sentences);
     engine.load(sentences, 0);
@@ -561,6 +664,7 @@
         var pageKey = RAStore.pageKey(location.href);
         if (pageKey) {
           RAStore.loadPosition(pageKey, function (savedIdx) {
+            if (!attemptAlive()) return; // Stop (or a newer read) arrived while the saved position loaded
             var start = (savedIdx && savedIdx > 0 && savedIdx < sentences.length) ? savedIdx : 0;
             playAt(start);
           });
@@ -577,27 +681,62 @@
     // not replaced silently. Online voices send spoken text to the provider.
     if (window.RAStore && window.RATTS.chooseVoice && window.speechSynthesis) {
       RAStore.loadSettings(function (s) {
+        var firstList = (speechSynthesis.getVoices ? speechSynthesis.getVoices() : []) || [];
+        if (!firstList.length && speechSynthesis.addEventListener) {
+          // An empty list here usually means the browser is still loading its voices: wait for one voiceschanged (max ~1s) before the guards below decide anything.
+          var listed = false, listedGo = function () { if (listed) return; listed = true; withVoices(s); };
+          var onVoices = function () { try { speechSynthesis.removeEventListener("voiceschanged", onVoices); } catch (e) {} listedGo(); };
+          speechSynthesis.addEventListener("voiceschanged", onVoices);
+          setTimeout(listedGo, 1000);
+          return;
+        }
+        withVoices(s);
+      });
+      function withVoices(s) {
+        if (!attemptAlive()) return;
         var voices = (speechSynthesis.getVoices ? speechSynthesis.getVoices() : []) || [];
         // Saved Piper voice: spoken by the extension's own offscreen engine through the local bridge (no fallback voice).
         if (s.voiceURI && PIPER_WEB[s.voiceURI] && pick.lang === "en-US" && piperProxy()) {
-          // Ask the background whether this browser has a Piper host (Chromium offscreen document). Without one the old path runs unchanged.
+          // Ask the background whether this browser has a Piper host (Chromium offscreen document, Firefox event-page iframe). Without one the old path runs unchanged.
           var settled = false, go = function (hasHost) {
             if (settled) return; settled = true;
-            if (hasHost) { piperProxy().reactivate(); engine.useSynth(piperProxy(), PUtter); engine.setLang(pick.lang); engine.setVoice(PIPER_WEB[s.voiceURI]); begin(); }
-            else continueNative(s, voices);
+            if (!attemptAlive()) return;
+            if (hasHost) { piperActive = true; piperProxy().reactivate(); engine.useSynth(piperProxy(), PUtter); engine.setLang(pick.lang); engine.setVoice(PIPER_WEB[s.voiceURI]); currentVoiceURI = s.voiceURI; begin(); }
+            else continueNative(s, voices, true);
           };
-          try { var pr = chrome.runtime.sendMessage({ ra: "piper-probe" }); if (pr && pr.then) pr.then(function (r) { go(!!(r && r.ok)); }, function () { go(false); }); else go(false); } catch (e) { go(false); }
-          setTimeout(function () { go(false); }, 1500);
+          // A cold background can answer after the 1.5s guard: retry the probe once (about 2s in) before falling back to native.
+          var probe = function (left) {
+            var answered = false, noans = function () { if (answered || settled) return; answered = true; if (left > 0) setTimeout(function () { probe(left - 1); }, 500); else go(false); };
+            try { var pr = chrome.runtime.sendMessage({ ra: "piper-probe" }); if (pr && pr.then) pr.then(function (r) { if (answered || settled) return; answered = true; go(!!(r && r.ok)); }, noans); else noans(); } catch (e) { noans(); }
+            setTimeout(noans, 1500);
+          };
+          probe(1);
           return;
         }
+        if (s.voiceURI && PIPER_WEB[s.voiceURI] && pick.lang !== "en-US") toast("Piper voices read English (US) pages only; reading with a system voice.");
         continueNative(s, voices);
-      });
+      }
     } else {
       begin();
     }
-    function continueNative(s, voices) {
+    function continueNative(s, voices, piperProbeFailed) {
+        piperActive = false; piperWdClear();
         var picked = null;
         if (engine.useSynth) engine.useSynth(null);
+        // Probe-failure fallback (only from the Piper startup probe): try an available system voice once.
+        if (piperProbeFailed) {
+          var fbChoice = RATTS.chooseVoice(voices, null, pick.lang);
+          if (fbChoice.voice) {
+            toast("Piper couldn't start. Using your system voice instead.");
+            engine.setLang(pick.lang);
+            engine.setVoice(fbChoice.voice);
+            currentVoiceURI = fbChoice.voice.voiceURI;
+            begin();
+          } else {
+            cb({ ok: false, reason: "voice-unavailable", onlineCount: 0, piper: true });
+          }
+          return;
+        }
         if (s.voiceURI) {
           for (var i = 0; i < voices.length; i++) if (voices[i].voiceURI === s.voiceURI) picked = voices[i];
           // A chosen voice that is missing is not replaced silently (English reading keeps this rule).
@@ -617,6 +756,7 @@
         }
         engine.setLang(pick.lang);
         if (choice.voice) engine.setVoice(choice.voice);
+        currentVoiceURI = choice.voice ? choice.voice.voiceURI : "";
         begin();
     }
   }
@@ -626,8 +766,8 @@
   // page text. The click point comes from content/right-click-point.js.
   // Shown when the chosen voice is not in this browser's voice list. The Piper wording is used only when the saved voice id is a Piper id; otherwise the message is generic. No other voice is used.
   function voiceUnavailableMsg(r) {
-    return (r && r.piper ? "Your chosen voice is a Piper voice, which web pages can't use yet." : "Your chosen voice isn't available right now.") +
-      " Nothing was read and no other voice was used. You can choose another voice in the reader.";
+    if (r && r.piper) return "The Piper voice couldn't be reached on this page. Nothing was read and no other voice was used. Try again, or choose another voice in the reader.";
+    return "Your chosen voice isn't available right now. Nothing was read and no other voice was used. You can choose another voice in the reader.";
   }
   function toast(msg) {
     var t = document.createElement("div");
@@ -692,7 +832,7 @@
       startReading(res.text, msg.rate, function (r) {
         if (!r.ok) toast(r.reason === "no-lang-voice" ? "No voice for " + (r.langLabel || "this language") + ". Installed voice languages: " + (r.installed || "none") + "."
           : r.reason === "voice-unavailable" ? voiceUnavailableMsg(r)
-          : "ReadAloud could not start reading here (" + r.reason + ").");
+          : "ReadAloud could not start reading here (" + (r.reason || "unknown") + ").");
         cb(r);
       }, lang, true, pref);
     });
@@ -721,6 +861,7 @@
       case "PAUSE": if (engine) engine.pause(); sendResponse(engine ? engine.getState() : null); break;
       case "RESUME": if (engine) engine.resume(); sendResponse(engine ? engine.getState() : null); break;
       case "STOP":
+        readAttempt++; // invalidate pending voice/probe callbacks from the attempt being stopped
         if (engine) engine.stop();
         removeControlBar();
         sendResponse({ ok: true });

@@ -238,7 +238,7 @@
           });
         });
       }
-      function fail(e) { if (e && e.message === "stale") { markStale(); return; } if (my !== gen || terminal) { markStale(); return; } terminal = true; P.lifecycle.errors++; if (my === gen) { awaitingGet = false; pendingPf = null; waitStop(); } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed" }); return; } if (e && e.message === "stale") return; UI.fail("Piper stopped: " + String(e && e.message || e).slice(0, 80) + "."); ev("error", String(e && e.message || e)); if (u.onerror) u.onerror({ error: "piper-failed" }); }
+      function fail(e) { if (e && e.message === "stale") { markStale(); return; } if (my !== gen || terminal) { markStale(); return; } terminal = true; P.lifecycle.errors++; if (my === gen) { awaitingGet = false; pendingPf = null; waitStop(); } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed", notstored: true }); return; } if (e && e.message === "stale") return; UI.fail("Piper stopped: " + String(e && e.message || e).slice(0, 80) + "."); ev("error", String(e && e.message || e)); if (u.onerror) u.onerror({ error: "piper-failed" }); }
       seg(0).catch(fail);
     },
     prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,
@@ -256,4 +256,3 @@
   Object.defineProperty(window, "speechSynthesis", { value: synth, configurable: true });
   window.SpeechSynthesisUtterance = Utter;
 })();
-
