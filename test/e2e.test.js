@@ -47,7 +47,7 @@ function buildTestExtension() {
   }
   // The experimental reader page loads ../piper/shim.js. This base-behaviour test runs without Piper
   // voices, so it gets an empty stand-in (the real shim would add Piper voices to the list).
-  if (fs.existsSync(path.join(EXT_DIR, "piper"))) { fs.mkdirSync(path.join(dst, "piper"), { recursive: true }); fs.writeFileSync(path.join(dst, "piper", "shim.js"), ""); }
+  if (fs.existsSync(path.join(EXT_DIR, "piper"))) { fs.mkdirSync(path.join(dst, "piper"), { recursive: true }); fs.writeFileSync(path.join(dst, "piper", "shim.js"), ""); fs.writeFileSync(path.join(dst, "piper", "packaged.js"), ""); }
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"));
   manifest.host_permissions = ["http://*/*", "https://*/*"];
   fs.writeFileSync(path.join(dst, "manifest.json"), JSON.stringify(manifest, null, 2));
@@ -516,6 +516,7 @@ test("e2e: extension loads, reader reads a PDF, content script reads a page", as
     const popupPage = await browser.newPage();
     await popupPage.goto(`chrome-extension://${extId}/popup/popup.html`, { waitUntil: "load" });
     await popupPage.click("#clear-data");
+    await popupPage.click("#clear-data"); // second click confirms
     await new Promise((r) => setTimeout(r, 400));
     const keysLeft = await popupPage.evaluate(() =>
       new Promise((res) => chrome.storage.local.get(["settings", "positions"], (r) => res(Object.keys(r).length))));
