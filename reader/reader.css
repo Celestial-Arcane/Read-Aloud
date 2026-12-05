@@ -26,7 +26,7 @@ header h1 svg { color: var(--accent-fg); flex: none; }
 .privacy-callout svg { flex: none; color: var(--accent-fg); margin-top: 1px; }
 
 /* --- Sticky player --- */
-#controls { position: sticky; top: var(--space-3); z-index: 20; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 10px 12px; margin-bottom: var(--space-4); box-shadow: var(--shadow-md); }
+#controls { position: sticky; top: var(--space-3); z-index: 20; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 10px 12px 26px; margin-bottom: var(--space-4); box-shadow: var(--shadow-md); }
 #controls[hidden] { display: none; }
 #controls[hidden] + #voice-reco { display: none !important; }
 #voice-reco { margin: 0 0 10px; }
@@ -80,15 +80,26 @@ button.destructive:active { background: var(--status-error-fill); color: #fff; }
 #text-view { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: var(--space-5) clamp(20px, 4vw, 40px); box-shadow: var(--shadow-sm); white-space: pre-wrap; font-size: var(--read-size); line-height: 1.72; overflow-wrap: anywhere; }
 #text-view > * { max-width: var(--measure-reading); margin-inline: auto; }
 #text-view:empty { display: none; }
-#text-view .sentence { cursor: pointer; border-radius: var(--radius-xs); padding: 0 1px; box-shadow: -3px 0 0 0 transparent; }
+#text-view .sentence { cursor: pointer; border-radius: var(--radius-xs); padding: 0 1px; box-shadow: var(--mark-x, -3px) 0 0 0 transparent; }
 #text-view .sentence:hover { background: var(--accent-subtle-hover); }
-#text-view .sentence.speaking { background: var(--mark-bg); color: var(--mark-text); box-shadow: -3px 0 0 0 var(--mark-border); }
+#text-view .sentence:dir(rtl) { --mark-x: 3px; } /* the speaking bar marks the START of the sentence: right side in right-to-left text */
+#text-view .sentence.speaking { background: var(--mark-bg); color: var(--mark-text); box-shadow: var(--mark-x, -3px) 0 0 0 var(--mark-border); }
 #text-view .sentence.speaking.partial { background: transparent; box-shadow: none; }
-#text-view .sentence.speaking.partial .rest { background: var(--mark-bg); color: var(--mark-text); box-shadow: -3px 0 0 0 var(--mark-border); }
+#text-view .sentence.speaking.partial .rest { background: var(--mark-bg); color: var(--mark-text); box-shadow: var(--mark-x, -3px) 0 0 0 var(--mark-border); }
 #text-view .sentence .skipped { color: var(--text-muted); opacity: .65; }
 #text-view .sentence.done { color: var(--text-muted); }
 #controls[data-state="paused"] ~ #text-view .sentence.speaking,
-body:has(#controls[data-state="paused"]) #text-view .sentence.speaking { box-shadow: -3px 0 0 0 var(--border-strong); }
+body:has(#controls[data-state="paused"]) #text-view .sentence.speaking { box-shadow: var(--mark-x, -3px) 0 0 0 var(--border-strong); }
+
+/* --- File messages: unsupported or oversized file (error) and encoding warnings (note) --- */
+#file-msg { margin: var(--space-2) 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-left: 3px solid var(--accent-fg); border-radius: var(--radius-md, 10px); background: var(--bg-surface); color: var(--text-primary); overflow-wrap: anywhere; }
+#file-msg[data-kind="error"] { border-color: var(--status-error-border); border-left-color: var(--status-error-fill); background: var(--status-error-bg); color: var(--status-error-fg); }
+#file-msg[hidden] { display: none; }
+
+/* --- Windows High Contrast (forced colors): the speaking bar is a box-shadow, which forced colors removes.
+   A transparent outline is repainted in a system color there and stays invisible otherwise. A keyboard-focused
+   sentence keeps its own focus ring. --- */
+#text-view .sentence.speaking:not(:focus-visible) { outline: 2px solid transparent; outline-offset: 1px; }
 
 /* --- Small screens --- */
 @media (max-width: 520px) {
@@ -108,7 +119,9 @@ body:has(#controls[data-state="paused"]) #text-view .sentence.speaking { box-sha
 }
 
 /* --- Collapsed player: unified collapse contract = transport (Prev, Play/Pause, Next, Stop) + status text + expand arrow; settings, A-/A+, drop-zone and callout collapse away (+ Cancel during OCR) --- */
-.transport button.collapse-toggle { flex: 0 0 32px; min-width: 32px; height: 32px; padding: 0; border-color: transparent; box-shadow: none; color: var(--text-secondary); }
+/* Collapse arrow lives on the bottom edge of the player box, horizontally centered (his steering);
+   always visible, expanded or collapsed. Space for it is reserved with padding-bottom on #controls. */
+.collapse-toggle { position: absolute; left: 50%; bottom: 3px; transform: translateX(-50%); width: 44px; height: 18px; padding: 0; border-color: transparent; box-shadow: none; color: var(--text-secondary); z-index: 1; }
 .collapse-toggle svg { transition: transform var(--dur-fast) var(--ease-standard); }
 #controls.collapsed .collapse-toggle svg { transform: rotate(180deg); }
 #controls.collapsed .transport { margin-bottom: 0; }
@@ -119,7 +132,7 @@ body.player-collapsed #drop-zone, body.player-collapsed .privacy-callout { displ
 #controls.collapsed {
   top: 0;
   margin: 0 calc(50% - 50vw) var(--space-4); /* edge-to-edge, like a browser toolbar */
-  padding: var(--space-2) calc(50vw - 50% + var(--space-4)); /* buttons stay aligned to the reading column */
+  padding: var(--space-2) calc(50vw - 50% + var(--space-4)) 24px; /* buttons stay aligned to the reading column; room for the bottom arrow */
   border-left: none; border-right: none; border-top: none;
   border-radius: 0;
   box-shadow: var(--shadow-sm);
@@ -128,7 +141,16 @@ body.player-collapsed { overflow-x: clip; } /* 50vw includes the scrollbar; neve
 @media (max-width: 520px) {
   #controls.collapsed { padding: var(--space-2) calc(50vw - 50% + 10px); margin-bottom: var(--space-2); }
 }
-#controls.collapsed #prev { order: 1; } #controls.collapsed #play-toggle { order: 2; } #controls.collapsed #next { order: 3; } #controls.collapsed #stop { order: 4; } #controls.collapsed #toggle-collapse { order: 5; }
+#controls.collapsed #prev { order: 1; } #controls.collapsed #play-toggle { order: 2; } #controls.collapsed #next { order: 3; } #controls.collapsed #stop { order: 4; }
 #controls.collapsed #cancel-ocr { margin-top: var(--space-2); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } button:active { transform: none; } }
+
+@media (prefers-color-scheme: dark) {
+  /* dark: notice box, upload badge and title icon sit in the Play button's brightness family
+     (#F5D68F / #F2CC74) per his steering. Dark text/icons on gold: #131A1B on #F2CC74 is 11.5:1. */
+  .privacy-callout { background: #7A6530; border-color: #A8842A; color: #EDF2F2; } /* deeper mid-tone (his steering): dimmer than Play, brighter than the old #3A311C; light text 5.0:1 */
+  .privacy-callout svg { color: #F2CC74; }
+  .dz-badge { background: #7A6530; color: #F2CC74; }
+  header h1 svg { color: #F5D68F; } /* on the dark page a brighter gold is what reads as brighter */
+}
