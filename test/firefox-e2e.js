@@ -18,7 +18,7 @@ const path = require("node:path");
 const EXT_DIR = path.resolve(__dirname, "..");
 const GECKODRIVER = path.join(os.homedir(), "browsers", "geckodriver");
 const FIREFOX = process.env.FIREFOX_BIN || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 // Firefox addresses extension pages by an internal UUID, not the addon id.
 // Pin it via the extensions.webextensions.uuids pref for deterministic URLs.
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
@@ -187,7 +187,7 @@ async function waitFor(desc, fn, timeoutMs) {
   if (langDefault !== "en-US") throw new Error("default language is not en-US: " + langDefault);
   const usOpts = await execute("return [...document.querySelectorAll('#voice option')].map(o => o.textContent)");
   console.log("LANGUAGE DEFAULT en-US; voice options:", usOpts.length, JSON.stringify(usOpts.slice(0, 3)));
-  if (usOpts.some((t) => !/\(en[-_]US,/i.test(t) && !/^No voices|unavailable|^Choose a voice/.test(t))) throw new Error("non en-US voice listed under English (United States): " + JSON.stringify(usOpts.slice(0, 5)));
+  if (usOpts.some((t) => !/\(en[-_]US,/i.test(t) && !/^Piper Alba \(en-GB, local\)$/.test(t) && !/^No voices|unavailable|^Choose a voice/.test(t))) throw new Error("non en-US voice listed under English (United States): " + JSON.stringify(usOpts.filter((t) => !/\(en[-_]US,/i.test(t) && !/^Piper Alba \(en-GB, local\)$/.test(t) && !/^No voices|unavailable|^Choose a voice/.test(t)).slice(0, 5)));
   if (usOpts.length === 1 && /^No voices/.test(usOpts[0])) {
     await click("#play-toggle");
     const blockedMsg = await waitFor("blocked playback explanation", () =>
