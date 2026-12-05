@@ -46,7 +46,10 @@ function extId(dir) {
     for (const [label, file, re] of cases) {
       // A good document is loaded first, so a stale replay would be visible.
       await upload(FIX("sample.pdf")); await settle(/Loaded/);
+      const prior = await prog();
       await upload(file);
+      // Wait until the status line has left the previous document's text; otherwise "Loaded" from the good document above can satisfy the settle below before the new file starts loading (race seen once in 4 runs).
+      try { await reader.waitForFunction((t) => document.getElementById("progress").textContent !== t, { timeout: 15000 }, prior); } catch (e) { /* status unchanged: the settle below reports it */ }
       let msg;
       try { await settle(/Loaded|Could not read|No readable|cancelled/, 110000); msg = await prog(); } catch (e) { msg = "TIMEOUT: " + (await prog()); }
       const st = await state();
