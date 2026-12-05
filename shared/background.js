@@ -89,6 +89,17 @@
     if (chrome.tabs && chrome.tabs.onRemoved) chrome.tabs.onRemoved.addListener(function (id) { ready.then(function () { router.endTab(id); }); });
     if (chrome.tabs && chrome.tabs.onUpdated) chrome.tabs.onUpdated.addListener(function (id, info) { if (info && info.status === "loading") ready.then(function () { router.endTab(id); }); });
   }
+  /* ---- Background Piper voice downloads: the Piper host document (offscreen on Chromium, a
+     background iframe on Firefox) also runs the download agent (shared/dl-agent.js), so a download
+     keeps running when the toolbar popup closes. One offscreen document is all Chromium allows, so
+     the agent lives in the host instead of its own document. ---- */
+  function ensureDl() { return ensureHost(); }
+  function dlPing(tries) {
+    return chrome.runtime.sendMessage({ ra: "piper-dl", cmd: "state" }).catch(function (e) {
+      if ((tries || 0) < 15 && /Receiving end does not exist|Could not establish connection/i.test(String(e && e.message))) return new Promise(function (r) { setTimeout(r, 200); }).then(function () { return dlPing((tries || 0) + 1); });
+      throw e;
+    });
+  }
   // Firefox may stop an idle event page. That ends the iframe, worker and any playing speech, so the owner is told with an error (best effort, runs under the browser's suspend time limit); nothing is replayed.
   if (FF_LOCAL && chrome.runtime.onSuspend) chrome.runtime.onSuspend.addListener(function () { try { if (router) router.hostGone(); } catch (e) {} });
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
@@ -96,9 +107,25 @@
     if (msg.ra === "piper-probe") { if (sender.tab) sendResponse({ ok: !!router, host: !!router, kind: FF_LOCAL ? "event-page-iframe" : "offscreen" }); return; } // lets the page know whether a host exists in this browser
     if (msg.ra === "piper-host-keepalive") { if (!sender.tab) { try { sendResponse({ ok: true }); } catch (e) {} } return; } // long-synthesis keepalive from the host: traffic only, nothing routed
     if (msg.ra === "piper-host-idle") { if (!sender.tab && chrome.offscreen && chrome.offscreen.closeDocument && chrome.storage && chrome.storage.session) { chrome.storage.session.get("raPiperSessions").then(function (r) { if (r && r.raPiperSessions && Object.keys(r.raPiperSessions).length) return; try { var cp = chrome.offscreen.closeDocument(); if (cp && cp.catch) cp.catch(function () {}); } catch (e) {} }, function () {}); } return; } // close the WORKERS-reason document only when no session survives (session storage is restored after an SW restart, so a live read always blocks the close)
+    var ownPage = String(sender.url || "").indexOf(chrome.runtime.getURL("")) === 0; /* extension pages only, never content scripts: a content script's sender.url is the web page */
+    if (msg.ra === "piper-dl-keepalive") { if (ownPage) { try { sendResponse({ ok: true }); } catch (e) {} } return; } /* download-in-flight keepalive: traffic only */
+    if (msg.ra === "piper-dl-ensure") {
+      if (!ownPage) return;
+      ensureDl().then(function () { return dlPing(0); }).then(function (r) { sendResponse({ ok: true, state: r || {} }); }, function (e) { sendResponse({ ok: false, error: String(e && e.message || e) }); });
+      return true;
+    }
     if (!router) return;
     if (msg.ra === "piper") ready.then(function () { router.onPage(msg, sender); });
     else if (msg.ra === "piper-host-ev") ready.then(function () { router.onHostEvent(msg, sender); });
   });
+  // Dark mode state is per tab and must die with the injected CSS: the browser drops
+  // insertCSS styles on navigation, so the popup's stored flag is cleared at the same moment.
+  if (chrome.tabs && chrome.tabs.onUpdated && chrome.storage && chrome.storage.session) {
+    chrome.tabs.onUpdated.addListener(function (tabId, info) {
+      if (info && info.status === "loading") {
+        try { var rm = chrome.storage.session.remove("darkmode:" + tabId); if (rm && rm.catch) rm.catch(function () {}); } catch (e) {}
+      }
+    });
+  }
   self.__raReadFromHere = readFromHere; // entry point for the automated tests
 })();
