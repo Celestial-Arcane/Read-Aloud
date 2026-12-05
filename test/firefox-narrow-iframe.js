@@ -18,7 +18,7 @@ const path = require("node:path");
 const EXT_DIR = path.resolve(__dirname, "..");
 const GECKODRIVER = path.join(os.homedir(), "browsers", "geckodriver");
 const FIREFOX = process.env.FIREFOX_BIN || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 // Firefox addresses extension pages by an internal UUID, not the addon id.
 // Pin it via the extensions.webextensions.uuids pref for deterministic URLs.
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
@@ -95,15 +95,15 @@ async function waitFor(desc, fn, timeoutMs) {
       await sleep(800);
       await execute("const d=document.getElementById('nf').contentDocument;const dt=new DataTransfer();dt.items.add(new File([new Array(80).fill('This is sentence number one of a long test document used to check the reading layout. ').join('')],'long.txt',{type:'text/plain'}));const i=d.getElementById('file-input');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}));return 1");
       await waitFor("loaded", () => execute("const d=document.getElementById('nf').contentDocument;return d.querySelectorAll('#text-view .sentence').length>10?1:0").then((v) => v || null), 20000);
-      const info = await execute("const w=document.getElementById('nf').contentWindow,d=w.document;const r=id=>{const e=d.getElementById(id);if(!e)return null;const b=e.getBoundingClientRect();return {vis:e.offsetParent!==null,l:Math.round(b.left),r:Math.round(b.right),t:Math.round(b.top)}};return {iw:w.innerWidth,sw:d.documentElement.scrollWidth,play:r('play'),pause:r('pause'),prev:r('prev'),next:r('next'),toggle:r('toggle-collapse'),ctrlH:Math.round(d.getElementById('controls').getBoundingClientRect().height)}");
+      const info = await execute("const w=document.getElementById('nf').contentWindow,d=w.document;const r=id=>{const e=d.getElementById(id);if(!e)return null;const b=e.getBoundingClientRect();return {vis:e.offsetParent!==null,l:Math.round(b.left),r:Math.round(b.right),t:Math.round(b.top)}};return {iw:w.innerWidth,sw:d.documentElement.scrollWidth,play:r('play-toggle'),pause:r('stop'),prev:r('prev'),next:r('next'),toggle:r('toggle-collapse'),ctrlH:Math.round(d.getElementById('controls').getBoundingClientRect().height)}");
       chk(info.iw === W - 2, `${W}px emulated (iframe width ${W}, 1px border each side): viewport ${info.iw}`);
       chk(info.sw <= info.iw, `${W}px: no horizontal overflow (scrollWidth ${info.sw})`);
       for (const k of ["play", "pause", "prev", "next", "toggle"]) chk(info[k] && info[k].vis && info[k].l >= 0 && info[k].r <= info.iw, `${W}px: ${k} visible and inside viewport ${JSON.stringify(info[k])}`);
       await execute("const w=document.getElementById('nf').contentWindow;w.scrollTo(0,600);return 1"); await sleep(300);
-      chk(await execute("const d=document.getElementById('nf').contentDocument;return Math.round(d.getElementById('controls').getBoundingClientRect().top)===0"), `${W}px: controls pinned at top after scrolling`);
+      chk(await execute("const w=document.getElementById('nf').contentWindow,d=w.document,c=d.getElementById('controls');return Math.abs(c.getBoundingClientRect().top-parseFloat(w.getComputedStyle(c).top))<=1"), `${W}px: controls pinned at top after scrolling`);
       await execute("document.getElementById('nf').contentDocument.getElementById('toggle-collapse').click();return 1"); await sleep(300);
       const col = await execute("const d=document.getElementById('nf').contentDocument;return [...d.querySelectorAll('#controls button')].filter(b=>b.offsetParent!==null).map(b=>b.id)");
-      chk(JSON.stringify(col) === JSON.stringify(["prev", "play", "pause", "next", "toggle-collapse"]) || (col.length === 5 && col.includes("toggle-collapse") && !col.includes("settings-toggle")), `${W}px: collapsed shows ${JSON.stringify(col)}`);
+      chk(JSON.stringify(col) === JSON.stringify(["prev", "play-toggle", "next", "stop", "toggle-collapse"]) || (col.length === 5 && col.includes("toggle-collapse") && !col.includes("settings-toggle")), `${W}px: collapsed shows ${JSON.stringify(col)}`);
       const shot = (await get(`${BASE}/session/${SID}/screenshot`)).value; fs.writeFileSync(`${OUT}/ff-narrow-${W}.png`, Buffer.from(shot, "base64"));
     }
     chk(!(await execute("return window.__errs.length")), "page errors: 0");
