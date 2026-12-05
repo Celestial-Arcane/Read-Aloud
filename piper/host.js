@@ -20,7 +20,7 @@
   function kaWrap(u) { var oe = u.onerror, od = u.onend; u.onerror = function (e) { kaStop(); if (oe) oe(e); }; u.onend = function (e) { kaStop(); if (od) od(e); }; }
   // On Chromium the host is created with the WORKERS reason (no browser lifetime limit), so it closes itself when idle: 60 s after the last speak ends, with no in-flight speak and no live session, it asks the background to close the document (the background only closes when no session survives in session storage).
   var inFlight = 0, speaksStarted = 0, idleTimer = null;
-  function armIdle() { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } idleTimer = setTimeout(function () { idleTimer = null; if (inFlight || Object.keys(host._sessions || {}).length) return; try { var p = chrome.runtime.sendMessage({ ra: "piper-host-idle", speaks: speaksStarted }); if (p && p.catch) p.catch(function () {}); } catch (e) {} }, 60000); }
+  function armIdle() { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } idleTimer = setTimeout(function () { idleTimer = null; if (inFlight || Object.keys(host._sessions || {}).length || (window.__raDlActive && window.__raDlActive())) return; try { var p = chrome.runtime.sendMessage({ ra: "piper-host-idle", speaks: speaksStarted }); if (p && p.catch) p.catch(function () {}); } catch (e) {} }, 60000); }
   function trackSpeak(u) { inFlight++; speaksStarted++; if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } var oe = u.onerror, od = u.onend; function done() { if (inFlight > 0) inFlight--; armIdle(); } u.onerror = function (e) { done(); if (oe) oe(e); }; u.onend = function (e) { done(); if (od) od(e); }; }
   var host = B.createHost({
     createUtterance: function (text, voiceId, rate, pitch) {
