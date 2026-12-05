@@ -2449,6 +2449,7 @@
 
   // v2/went.js
   var base = self.location.href.replace(/[^/]*$/, "");
+  var PIPER_PACKAGED = self.PIPER_PACKAGED || {}; try { importScripts("packaged.js"); PIPER_PACKAGED = self.PIPER_PACKAGED || PIPER_PACKAGED; } catch (e) {} /* build-time list of voices shipped inside the package; empty in the base build */
   var HF = "https://huggingface.co/rhasspy/piper-voices/resolve/5ec43b186ef915a195d3ddbcfd9916e76c503c3f/"; /* pinned Hugging Face commit; every file is also checked against a sha256 below */
   var VOICES = {
     "en_GB-alba-medium": { path: "en/en_GB/alba/medium/en_GB-alba-medium", size: 63221984, jsonSize: 6295, sha: "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7", jsonSha: "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b" },
@@ -2495,7 +2496,7 @@
     return dir.removeEntry(name).catch(function() {
     });
   }
-  function download(url, expected, voiceId) {
+  function download(url, expected, voiceId, pkg, progBase, progTotal) {
     return fetch(url).then(function(r) {
       if (!r.ok) throw new Error("download failed (HTTP " + r.status + ")");
       var total = expected || +r.headers.get("content-length") || 0, loaded = 0, chunks = [], rd = r.body.getReader();
@@ -2504,7 +2505,8 @@
           if (x.done) return;
           chunks.push(x.value);
           loaded += x.value.length;
-          self.postMessage({ prog: { loaded, total }, voiceId });
+          /* Progress is reported as a combined fraction across BOTH files of the voice (progBase = bytes of the files already fetched, progTotal = combined size), so the reported percentage never falls back to 0 when the small .onnx.json finishes before the model file starts. */
+          self.postMessage({ prog: { loaded: (progBase || 0) + loaded, total: progTotal || total, pkg: !!pkg }, voiceId });
           return pump();
         });
       }
@@ -2526,40 +2528,56 @@
       }).join("");
     });
   }
-  /* A stored file is used only when its size AND sha256 match the pinned values; otherwise it is downloaded again (only reached after the user's Download now), and a download that does not match is never saved. */
-  function ensureFile(dir, name, url, size, voiceId, sha) {
+  /* A stored file is used only when its size AND sha256 match the pinned values. A packaged voice (listed in packaged.js) is read from the extension package with the same checks and never written to OPFS. A network download runs only when the user pressed Download (allowNet): it is verified and then written; a mismatch is never saved, and nothing is written before both voice files verify (a cancel or failure leaves no partial file). */
+  function ensureFile(dir, name, url, size, voiceId, sha, allowNet, progBase, progTotal) {
     return readStored(dir, name, size).then(function(b) {
       if (!b) return null;
       return sha256hex(b).then(function(h) {
         return h === sha ? new Uint8Array(b) : null;
       });
     }).then(function(have) {
-      if (have) return have;
-      return download(url, size, voiceId).then(function(bytes) {
+      if (have) return { bytes: have, fresh: false };
+      if (PIPER_PACKAGED[voiceId]) {
+        return download(base + "voices/" + name, size, voiceId, true, progBase, progTotal).then(function(bytes) {
+          return sha256hex(bytes).then(function(h) {
+            if (h !== sha) throw new Error("the voice file packaged with the extension does not match the expected checksum");
+            return { bytes: bytes, fresh: false }; /* package is the source of truth: no OPFS copy */
+          });
+        });
+      }
+      if (!allowNet) throw new Error("voice not stored");
+      return download(url, size, voiceId, false, progBase, progTotal).then(function(bytes) {
+        /* The model file is fully downloaded: tell the page that the checksum check (and the save after it) has started, so it can say "Verifying" instead of sitting at 100% silently. */
+        if (/\.onnx$/.test(name)) self.postMessage({ phase: "verify", voiceId: voiceId });
         return sha256hex(bytes).then(function(h) {
           if (h !== sha) throw new Error("the downloaded file does not match the expected checksum, so nothing was saved");
-          return writeStored(dir, name, bytes).then(function() {
-            return bytes;
-          });
+          return { bytes: bytes, fresh: true, dir: dir, name: name };
         });
       });
     });
   }
-  function loadVoice(id) {
+  function loadVoice(id, allowNet) {
     if (sessions[id]) return sessions[id];
     var v = voiceInfo(id), file = id + ".onnx", jfile = id + ".onnx.json";
+    var grand = (v.jsonSize || 0) + (v.size || 0); /* combined download size: progress spans both files */
     sessions[id] = opfsDir().then(function(dir) {
-      return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id, v.jsonSha).then(function(jb) {
+      return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id, v.jsonSha, allowNet, 0, grand).then(function(jres) {
+        var jb = jres.bytes;
         var cfg = JSON.parse(new TextDecoder().decode(jb));
-        return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id, v.sha).then(function(mb) {
+        return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id, v.sha, allowNet, v.jsonSize || 0, grand).then(function(mres) {
+          var mb = mres.bytes;
+          /* Both files verified: only now persist freshly downloaded copies, so a cancel or failure mid-download leaves nothing behind. Packaged and already-stored copies write nothing. */
+          var persist = (jres.fresh ? writeStored(dir, jfile, jb) : Promise.resolve()).then(function() { return mres.fresh ? writeStored(dir, file, mb) : undefined; });
+          return persist.then(function() {
           j.wasm.wasmPaths = base;
           j.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, (navigator.hardwareConcurrency || 2)) : 1; /* scratch d54: force 2 threads on a 1 vCPU host, configuration feasibility only */
           j.wasm.proxy = false;
           return xa.create(mb, { executionProviders: ["wasm"] }).catch(function(e) {
-            return removeStored(dir, file).then(function() {
+            return removeStored(dir, file).then(function() { return removeStored(dir, jfile); /* no orphaned half of a pair */ }).then(function() {
               throw e;
             });
           });
+        });
         }).then(function(session) {
           return { cfg, session };
         });
@@ -2654,7 +2672,7 @@
   }
   self.onmessage = function(e) {
     var m = e.data, t0 = performance.now();
-    var job = m.type === "load" ? loadVoice(m.voiceId).then(function() {
+    var job = m.type === "load" ? loadVoice(m.voiceId, !!m.dl).then(function() {
       self.postMessage({ id: m.id, loaded: true, ms: Math.round(performance.now() - t0), res: [] });
     }) : predict(m.voiceId, m.text).then(function(ab) {
       self.postMessage({ id: m.id, ab, ms: Math.round(performance.now() - t0) }, [ab]);
