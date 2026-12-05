@@ -18,7 +18,7 @@ const path = require("node:path");
 const EXT_DIR = path.resolve(__dirname, "..");
 const GECKODRIVER = path.join(os.homedir(), "browsers", "geckodriver");
 const FIREFOX = process.env.FIREFOX_BIN || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 // Firefox addresses extension pages by an internal UUID, not the addon id.
 // Pin it via the extensions.webextensions.uuids pref for deterministic URLs.
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
@@ -95,7 +95,7 @@ async function waitFor(desc, fn, timeoutMs) {
       chk(vopt.length >= 1 && vopt[0].trim().length > 0, `${iw}px: voice list not blank ${JSON.stringify(vopt[0])}`);
       chk(!(await execute("return document.documentElement.scrollWidth > innerWidth")), `${iw}px: no horizontal overflow`);
       await execute("window.scrollTo(0, 1500)"); await sleep(300);
-      const top = await execute("return Math.round(document.getElementById('controls').getBoundingClientRect().top)");
+      const top = await execute("return Math.round(document.getElementById('controls').getBoundingClientRect().top - parseFloat(getComputedStyle(document.getElementById('controls')).top))");
       chk(top >= -1 && top <= 1, `${iw}px: controls pinned at top after scrolling (top=${top})`);
       if (iw <= 520) {
         const vis = () => execute("return getComputedStyle(document.getElementById('settings-row')).display !== 'none'");

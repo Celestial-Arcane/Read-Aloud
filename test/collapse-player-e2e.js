@@ -30,7 +30,7 @@ const sleep = (t) => new Promise((r) => setTimeout(r, t));
     await pg.click("#toggle-collapse"); await sleep(250); v = await vis(); g = await geo();
     const want = ["prev", "play-toggle", "next", "stop", "toggle-collapse"];
     ck(JSON.stringify([...v].sort()) === JSON.stringify([...want].sort()), `${w}px collapsed shows only ${want.join(", ")}: got ${v.join(", ")}`);
-    ck(g.exp === "false" && /Expand/.test(g.label) && g.tf !== "none" && g.h <= 80 && g.sw <= g.vw, `${w}px collapsed: aria-expanded false, label "${g.label}", arrow rotated (down), height ${g.h}px (<=80, top toolbar = transport row + status line), no overflow`);
+    ck(g.exp === "false" && /Expand/.test(g.label) && g.tf !== "none" && g.h <= 92 && g.sw <= g.vw, `${w}px collapsed: aria-expanded false, label "${g.label}", arrow rotated (down), height ${g.h}px (<=92: transport row + status line + the bottom strip reserved for the always-visible arrow, top toolbar = transport row + status line), no overflow`);
     // playback while collapsed
     await pg.click("#play-toggle"); await sleep(400);
     let sp = await pg.evaluate(() => !!document.querySelector(".sentence.speaking"));

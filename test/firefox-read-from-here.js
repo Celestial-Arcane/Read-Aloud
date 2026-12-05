@@ -19,7 +19,7 @@ const path = require("node:path");
 const EXT_DIR = path.resolve(__dirname, "..");
 const GECKODRIVER = path.join(os.homedir(), "browsers", "geckodriver");
 const FIREFOX = process.env.FIREFOX_BIN || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 // Firefox addresses extension pages by an internal UUID, not the addon id.
 // Pin it via the extensions.webextensions.uuids pref for deterministic URLs.
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
@@ -131,6 +131,7 @@ const mb = (b) => Math.round(b / 1048576);
     const probe = await executeAsync(`const done=arguments[arguments.length-1]; (async()=>{ if (${!!process.env.RFH_FILE}) { const all=await browser.tabs.query({}); const me=await browser.tabs.getCurrent(); const tab=all.filter(t=>!me||t.id!==me.id)[0]; const bg=await browser.runtime.getBackgroundPage(); const res=await bg.__raReadFromHere(tab); await new Promise(r=>setTimeout(r,1000)); try{ await bg.__raReadFromHere(tab); }catch(e){} return {fileMode:true, url:tab.url, response:res}; } if (${!!process.env.RFH_PERM}) { return {tabs:(await browser.tabs.query({})).map(t=>t.id+' '+t.url), perm:{file:await browser.permissions.contains({origins:['file:///*']}), all:await browser.permissions.contains({origins:['<all_urls>']}), http:await browser.permissions.contains({origins:['http://*/*']}), granted:(await browser.permissions.getAll()).origins}}; } const all=await browser.tabs.query({}); const me=await browser.tabs.getCurrent(); const tab=all.filter(t=>!me||t.id!==me.id)[0];
       const rec=(await browser.scripting.executeScript({target:{tabId:tab.id},func:()=>typeof window.__readAloudRC}))[0].result;
       await browser.scripting.executeScript({target:{tabId:tab.id},func:()=>{ window.__sp=[]; const o=window.SpeechSynthesis.prototype.speak; window.SpeechSynthesis.prototype.speak=function(u){ window.__sp.push(u.text); return o.call(this,u); }; }});
+      for (let i=0;i<30&&!speechSynthesis.getVoices().length;i++) await new Promise(r=>setTimeout(r,100)); const vs=speechSynthesis.getVoices(); const pick=vs.find(x=>x.lang==='en-US')||vs.find(x=>/^en/i.test(x.lang)); if (pick) await browser.storage.local.set({settings:{voiceURI:pick.voiceURI}}); /* a voice must be chosen explicitly since 1.0.36 (no automatic online voice) */
       const bg=await browser.runtime.getBackgroundPage();
       const res=await bg.__raReadFromHere(tab);
       await new Promise(r=>setTimeout(r,1500));

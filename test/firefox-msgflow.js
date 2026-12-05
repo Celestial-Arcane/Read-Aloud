@@ -16,7 +16,7 @@ const os = require("os");
 const http = require("http");
 
 const EXT_DIR = path.resolve(__dirname, "..");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 const FF_UUID = "11111111-2222-3333-4444-555555555555";
 const GECKODRIVER = process.env.GECKODRIVER || "geckodriver";
 const FIREFOX = process.env.FIREFOX_BIN || (fs.existsSync(path.join(os.homedir(), "browsers", "firefox-esr", "firefox")) ? path.join(os.homedir(), "browsers", "firefox-esr", "firefox") : "firefox-esr");

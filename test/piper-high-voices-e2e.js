@@ -43,7 +43,7 @@ let fail=0; const chk=(c,m)=>{console.log(c?"  ok:":"  FAIL:",m); if(!c) fail++;
   // M. download mismatch (json replaced by zeros of the right size): rejected, nothing saved
   await startProxy(u=>/\.onnx\.json/.test(u)&&u.includes(id)?V.jsize:0);
   let {browser,pg}=await launch(false,true); let sel=await pick(pg,V.name); await sleep(500); let n0=await note(pg);
-  chk(/high-quality/.test(n0)&&new RegExp("about "+Math.round(V.size/1e6)+" MB").test(n0)&&reqs.length===0,id+" pre-download note shows size and high-quality warning, no request: "+n0.slice(0,120));
+  chk(/not downloaded yet/.test(n0)&&/Nothing was fetched/.test(n0)&&new RegExp("about "+Math.round(V.size/1e6)+" MB").test(n0)&&reqs.length===0,id+" pre-download note shows size and nothing-was-fetched, no request: "+n0.slice(0,120));
   await btn(pg,0); await sleep(15000); let n1=await note(pg); let f1=await opfs(pg);
   chk(/checksum|stopped|could not|failed/i.test(n1)&&!f1[id+".onnx"]&&!f1[id+".onnx.json"],id+" json mismatch rejected, nothing saved ("+n1.slice(0,110)+") files="+JSON.stringify(f1));
   await browser.close(); await new Promise(r=>srv.close(r));

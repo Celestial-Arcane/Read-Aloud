@@ -789,7 +789,11 @@ window.addEventListener("dragover", (e) => {
   e.preventDefault();
   if (!dropZone.contains(e.target)) e.dataTransfer.dropEffect = "none";
 });
-window.addEventListener("drop", (e) => { if (isFileDrag(e)) e.preventDefault(); });
+window.addEventListener("drop", (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  if (!dropZone.contains(e.target)) showFileMsg("Drop the file inside the box above, or click it to choose a file.", "info");
+});
 dropZone.addEventListener("drop", (e) => {
   e.preventDefault();
   dropZone.classList.remove("dragover");
