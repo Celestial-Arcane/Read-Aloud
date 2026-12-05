@@ -41,20 +41,20 @@
   --text-primary: #131A1B;
   --text-secondary: #4B585B;
   --text-muted: #637073;
-  --text-on-accent: #FFFFFF;
-  --accent-fill: #008080;
-  --accent-fill-hover: #006B6B;
-  --accent-fill-active: #005757;
-  --accent-fg: #006E6E;
-  --accent-subtle: #E6F3F3;
-  --accent-subtle-hover: #D5EAEA;
+  --text-on-accent: #131A1B; /* beige accent fill needs dark text (white on #F2CC74 is 1.5:1) */
+  --accent-fill: #F2CC74;
+  --accent-fill-hover: #EBBD52;
+  --accent-fill-active: #DEA93A;
+  --accent-fg: #8C6D1F; /* darker derivative of #F2CC74 that keeps 4.5:1+ text contrast on white */
+  --accent-subtle: #FBF0D3;
+  --accent-subtle-hover: #F6E3AE;
   --border-subtle: #DCE3E3;
   --border-control: #839294;
   --border-strong: #5F6E70;
-  --focus-ring: #006E6E;
+  --focus-ring: #8C6D1F;
   --focus-ring-offset: #FFFFFF;
-  --mark-bg: #D4ECEC;
-  --mark-border: #008080;
+  --mark-bg: #F9ECCB;
+  --mark-border: #DEA93A;
   --mark-text: #0C1F1F;
   --status-success-fg: #146C43;
   --status-success-bg: #E6F4EC;
@@ -82,18 +82,19 @@
     --text-primary: #EDF2F2;
     --text-secondary: #A6B4B6;
     --text-muted: #829194;
-    --accent-fill-hover: #006E6E;
-    --accent-fill-active: #005959;
-    --accent-fg: #2DB5B5;
-    --accent-subtle: #132E2F;
-    --accent-subtle-hover: #193D3E;
+    --accent-fill: #F5D68F; /* dark: one step brighter than #F2CC74 (his steering); #131A1B text on it is 12.5:1 */
+    --accent-fill-hover: #F9E2AC;
+    --accent-fill-active: #DEA93A;
+    --accent-fg: #F2CC74;
+    --accent-subtle: #3A311C; /* dark: brighter warm panel (notice box, badges); #A6B4B6 text on it is 6.0:1 */
+    --accent-subtle-hover: #463A20;
     --border-subtle: #263033;
     --border-control: #4D5D61;
     --border-strong: #6E8085;
-    --focus-ring: #3AD1D1;
+    --focus-ring: #F2CC74;
     --focus-ring-offset: #171D1F;
-    --mark-bg: #163839;
-    --mark-border: #2DB5B5;
+    --mark-bg: #3A311C;
+    --mark-border: #F2CC74;
     --mark-text: #EDF5F5;
     --status-success-fg: #4ADE80;
     --status-success-bg: #12281D;

@@ -259,7 +259,7 @@
   --font-sans: system-ui, sans-serif;
   --bg-surface: #FFFFFF; --bg-surface-subtle: #ECF0F0; --bg-surface-hover: #E3E9E9;
   --text-primary: #131A1B; --text-secondary: #4B585B;
-  --border-subtle: #DCE3E3; --focus-ring: #006E6E;
+  --border-subtle: #DCE3E3; --focus-ring: #8C6D1F;
   --radius-pill: 9999px; --dur-fast: 120ms; --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --shadow-float: 0 2px 10px rgba(15, 25, 25, 0.18);
 }
@@ -267,7 +267,7 @@
   :host {
     --bg-surface: #171D1F; --bg-surface-subtle: #1D2426; --bg-surface-hover: #252E31;
     --text-primary: #EDF2F2; --text-secondary: #A6B4B6;
-    --border-subtle: #263033; --focus-ring: #3AD1D1;
+    --border-subtle: #263033; --focus-ring: #F2CC74;
     --shadow-float: 0 2px 10px rgba(0, 0, 0, 0.6);
   }
 }

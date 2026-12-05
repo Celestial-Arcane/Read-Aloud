@@ -1,0 +1,20 @@
+/* shared/voice-dropdown.css — custom voice listbox (tokens-based: dark/light follow the page theme). */
+.vdd-native { position: absolute !important; width: 1px !important; height: 1px !important; opacity: 0 !important; pointer-events: none !important; }
+.vdd-button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 34px; padding: 0 10px; border: 1px solid var(--border-control); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--text-primary); font: var(--type-ui-label); font-weight: 400; cursor: pointer; box-shadow: var(--shadow-sm); text-align: left; }
+.vdd-button .vdd-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vdd-button svg { flex: none; color: var(--text-secondary); }
+.vdd-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.vdd-listbox { position: relative; z-index: 30; margin-top: 2px; max-height: 260px; overflow-y: auto; border: 1px solid var(--border-control); border-radius: var(--radius-sm); background: var(--bg-surface); box-shadow: var(--shadow-md); }
+.vdd-option { display: flex; align-items: center; gap: var(--space-2); padding: 6px 10px; font: var(--type-ui-label); font-weight: 400; color: var(--text-primary); cursor: pointer; min-width: 0; }
+.vdd-option .vdd-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+.vdd-option.vdd-active { background: var(--bg-surface-hover); }
+.vdd-option[aria-selected="true"] .vdd-name { font-weight: 600; }
+.vdd-dl { flex: none; display: inline-flex; align-items: center; gap: 4px; width: auto; margin: 0; min-width: 30px; height: 24px; padding: 0 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-surface-subtle, var(--bg-surface)); color: var(--accent-fg); cursor: pointer; font: var(--type-caption); box-shadow: none; }
+.vdd-dl:hover { background: var(--bg-surface-hover); }
+.vdd-dl .vdd-pct { font-size: 10px; line-height: 1; color: var(--text-secondary); }
+.vdd-dl .vdd-verify { white-space: nowrap; }
+.vdd-errbar { margin-top: 2px; padding: 6px 10px; border: 1px solid var(--status-error-border, var(--border-control)); border-radius: var(--radius-sm); background: var(--status-error-bg, var(--bg-surface)); color: var(--status-error-fg, var(--text-primary)); font: var(--type-caption); box-shadow: var(--shadow-md); }
+@media (max-width: 420px) {
+  .vdd-listbox { max-height: 220px; }
+  .vdd-option { padding: 6px 8px; gap: 6px; }
+}

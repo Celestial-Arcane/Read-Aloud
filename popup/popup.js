@@ -50,11 +50,98 @@
     }
   });
 
+  /* Voice list: the same saved voice setting the reader writes (settings.voiceURI). Native voices come from this
+   * browser; the Piper voices are the ones page reading can use today (English US). A Piper voice runs on this
+   * device; if it is not downloaded yet, the row under the list offers the download (user's click only). */
+  var voiceSel = document.getElementById("voice");
+  var voiceState = document.getElementById("voice-state");
+  var PIPER_POPUP = ["en_US-lessac-high", "en_US-ryan-high", "en_US-ljspeech-high"].map(function (id) {
+    var p = window.PIPER_PINS[id];
+    return { voiceURI: "piper:" + id, piperId: id, name: p.name, lang: p.lang, sizeMB: p.sizeMB };
+  });
+  var savedVoice = null;
+  function nativeVoices() {
+    try { return (window.speechSynthesis && speechSynthesis.getVoices && speechSynthesis.getVoices()) || []; } catch (e) { return []; }
+  }
+  function fillVoices() {
+    var lang = langSel.value === "auto" ? (manualLang || null) : langSel.value;
+    var all = nativeVoices();
+    var match = function (v) { return !lang || (window.RATTS && RATTS.voiceMatches ? RATTS.voiceMatches(v, lang) : true); };
+    var list = all.filter(match);
+    voiceSel.innerHTML = "";
+    var auto = document.createElement("option"); auto.value = ""; auto.textContent = "Automatic"; voiceSel.appendChild(auto);
+    var seen = {};
+    if (!lang || lang === "en-US") PIPER_POPUP.forEach(function (v) {
+      var o = document.createElement("option"); o.value = v.voiceURI; o.textContent = v.name + " (" + v.lang + ", local)"; voiceSel.appendChild(o); seen[v.voiceURI] = 1;
+    });
+    list.forEach(function (v) {
+      if (!v.voiceURI || seen[v.voiceURI]) return; seen[v.voiceURI] = 1;
+      var o = document.createElement("option"); o.value = v.voiceURI;
+      o.textContent = v.name + " (" + v.lang + ", " + (v.localService === false ? "online" : "local") + ")"; voiceSel.appendChild(o);
+    });
+    var missing = false;
+    if (savedVoice && seen[savedVoice]) voiceSel.value = savedVoice;
+    else if (savedVoice) { missing = true; voiceSel.value = ""; }
+    var none = !list.length && !(!lang || lang === "en-US");
+    voiceState.textContent = (none ? "No browser voices for this language. Add one in your system speech settings." : "") + (missing ? (none ? " " : "") + "Your saved voice is not in this list for this language, so Automatic is shown." : "");
+  }
+  voiceSel.addEventListener("change", function () {
+    savedVoice = voiceSel.value || null;
+    RAStore.saveSettings({ voiceURI: savedVoice });
+    voiceState.textContent = "";
+  });
+
+  VoiceDropdown.attach(voiceSel, {});
+  try { if (window.speechSynthesis) speechSynthesis.addEventListener("voiceschanged", fillVoices); } catch (e) { /* no speech API */ }
+  langSel.addEventListener("change", fillVoices);
+  RAStore.loadSettings(function (s) { savedVoice = s.voiceURI || null; fillVoices(); });
+  fillVoices();
+
   document.getElementById("clear-data").addEventListener("click", function () {
     RAStore.clearAll(function () {
       setStatus("Saved settings and reading positions cleared.");
     });
   });
+
+  /* Dark mode: a per-tab invert filter on the page being read. Session-only: the state lives in
+   * chrome.storage.session keyed by tab id, so it never survives the browser session, and the
+   * filter itself is dropped by the browser when the tab navigates or closes. Uses the same
+   * activeTab + scripting permissions as Read this page; no new permission. */
+  var DARK_CSS = "html { background: #fff !important; filter: invert(1) hue-rotate(180deg) !important; } " +
+    "img, video, canvas { filter: invert(1) hue-rotate(180deg) !important; }";
+  var darkBtn = document.getElementById("dark-mode");
+  function darkKey(tabId) { return "darkmode:" + tabId; }
+  var darkLabel = document.getElementById("dark-mode-label");
+  function showDark(on) {
+    darkLabel.textContent = on ? "Dark mode: On" : "Dark mode: Off";
+    darkBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  darkBtn.addEventListener("click", function () {
+    withActiveTab(function (tab) {
+      var key = darkKey(tab.id);
+      chrome.storage.session.get(key).then(function (o) {
+        var on = !(o && o[key]);
+        var call = on
+          ? chrome.scripting.insertCSS({ target: { tabId: tab.id }, css: DARK_CSS })
+          : chrome.scripting.removeCSS({ target: { tabId: tab.id }, css: DARK_CSS });
+        return call.then(function () {
+          var s = {};
+          s[key] = on;
+          return chrome.storage.session.set(s).then(function () {
+            showDark(on);
+            setStatus(on ? "This tab is darkened until it reloads or closes." : "Dark mode off for this tab.");
+          });
+        });
+      }).catch(function () {
+        setStatus("This page cannot be darkened (a browser page or a built-in viewer).", true);
+      });
+    });
+  });
+  chrome.tabs.query({ active: true, currentWindow: true }).then(function (tabs) {
+    if (!tabs || !tabs.length) return;
+    var key = darkKey(tabs[0].id);
+    return chrome.storage.session.get(key).then(function (o) { showDark(!!(o && o[key])); });
+  }).catch(function () { /* state unknown; button keeps its Off label */ });
 
   function withActiveTab(fn) {
     chrome.tabs.query({ active: true, currentWindow: true }).then(function (tabs) {

@@ -355,6 +355,76 @@
     return i < t.length ? i : -1;
   }
 
+  /* ---------- Text file bytes: kind check and encoding ----------
+   * sniffUnsupported(bytes) names a binary format the reader cannot read as text (by signature, or by NUL
+   * bytes in what is not UTF-16 text). decodeBytes(bytes) never reads a non-UTF-8 file as UTF-8 silently: it
+   * returns the text, the encoding it used, how sure that is, and a warning whenever it is not certain. */
+  function hasSig(u, sig, at) {
+    at = at || 0;
+    if (u.length < at + sig.length) return false;
+    for (var i = 0; i < sig.length; i++) if (u[at + i] !== sig[i]) return false;
+    return true;
+  }
+  var BINARY_SIGS = [
+    [[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0, "a PNG image"],
+    [[0xFF, 0xD8, 0xFF], 0, "a JPEG image"],
+    [[0x47, 0x49, 0x46, 0x38], 0, "a GIF image"],
+    [[0x50, 0x4B, 0x03, 0x04], 0, "a ZIP-based file (DOCX, XLSX, EPUB, ZIP)"],
+    [[0x50, 0x4B, 0x05, 0x06], 0, "a ZIP-based file (DOCX, XLSX, EPUB, ZIP)"],
+    [[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], 0, "an older Office document (DOC, XLS, PPT)"],
+    [[0x25, 0x50, 0x44, 0x46, 0x2D], 0, "a PDF with a different file extension (rename it to .pdf)"],
+    [[0x52, 0x61, 0x72, 0x21], 0, "a RAR archive"],
+    [[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], 0, "a 7-Zip archive"],
+    [[0x7F, 0x45, 0x4C, 0x46], 0, "a program file"],
+    [[0x52, 0x49, 0x46, 0x46], 0, "an audio, video or image file"],
+    [[0x49, 0x44, 0x33], 0, "an audio file"],
+    [[0x4F, 0x67, 0x67, 0x53], 0, "an audio file"],
+    [[0x66, 0x74, 0x79, 0x70], 4, "a video file"]
+  ];
+  function sniffUnsupported(bytes) {
+    var u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    var utf16 = hasSig(u, [0xFF, 0xFE]) || hasSig(u, [0xFE, 0xFF]);
+    for (var i = 0; i < BINARY_SIGS.length; i++) if (hasSig(u, BINARY_SIGS[i][0], BINARY_SIGS[i][1])) return BINARY_SIGS[i][2];
+    if (!utf16) for (var k = 0; k < u.length; k++) if (u[k] === 0) return "a binary file";
+    return null;
+  }
+  function countMatches(str, re) { var m = str.match(re); return m ? m.length : 0; }
+  function decodeBytes(bytes) {
+    var u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    var out = { text: "", encoding: "utf-8", confidence: "certain", warning: null, replaced: 0 };
+    if (hasSig(u, [0xFF, 0xFE])) { out.text = new TextDecoder("utf-16le").decode(u); out.encoding = "utf-16le"; return out; }
+    if (hasSig(u, [0xFE, 0xFF])) { out.text = new TextDecoder("utf-16be").decode(u); out.encoding = "utf-16be"; return out; }
+    try { out.text = new TextDecoder("utf-8", { fatal: true }).decode(u); return out; } catch (e) { /* not valid UTF-8: fall through */ }
+    var loose = new TextDecoder("utf-8").decode(u);
+    var bad = countMatches(loose, /\uFFFD/g), good = countMatches(loose, /[^\x00-\x7F\uFFFD]/g);
+    if (good >= 4 && bad <= Math.max(1, good * 0.02)) {
+      out.text = loose; out.confidence = "damaged"; out.replaced = bad;
+      out.warning = "This file is UTF-8 text, but " + bad + " byte" + (bad === 1 ? " is" : "s are") + " not valid UTF-8 and " + (bad === 1 ? "was" : "were") + " replaced with the \uFFFD mark. Everything else was read correctly.";
+      return out;
+    }
+    var high = 0;
+    for (var i = 0; i < u.length; i++) if (u[i] >= 0x80) high++;
+    var ar = new TextDecoder("windows-1256").decode(u);
+    var arLetters = countMatches(ar, /[\u0600-\u06FF]/g), neutral = countMatches(ar, /[\u200C-\u200F]/g);
+    var denom = Math.max(1, high - neutral);
+    if (arLetters >= 3 && arLetters / denom >= 0.8) {
+      out.text = ar; out.encoding = "windows-1256"; out.confidence = "detected";
+      out.warning = "This file is not UTF-8. It was read as Windows-1256 (Arabic) because most of its non-ASCII bytes are Arabic letters in that encoding. Check that the text looks right; if it does not, save the file as UTF-8 and open it again.";
+      return out;
+    }
+    var w = new TextDecoder("windows-1252").decode(u);
+    var undef = countMatches(w, /[\u0080-\u009F]/g);
+    var accented = countMatches(w, /[\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/g);
+    if (!undef && high > 0 && high <= u.length * 0.2 && accented / high >= 0.6) {
+      out.text = w; out.encoding = "windows-1252"; out.confidence = "assumed";
+      out.warning = "This file is not UTF-8. Its accented letters were read as Windows-1252 (Latin-1). That is a guess, because single-byte encodings look alike. If any letter looks wrong, save the file as UTF-8 and open it again.";
+      return out;
+    }
+    out.text = w; out.encoding = "windows-1252"; out.confidence = "uncertain";
+    out.warning = "The text encoding of this file could not be identified. It is not UTF-8 and it does not look like Arabic (Windows-1256) or Western European (Windows-1252 / Latin-1) text. It was read as Windows-1252, so many characters are probably wrong. Save the file as UTF-8 and open it again for a reliable reading.";
+    return out;
+  }
+
   return {
     detectLanguage: detectLanguage,
     detectLanguageConfidence: detectLanguageConfidence,
@@ -367,6 +437,8 @@
     dehyphenate: dehyphenate,
     splitIntoSentences: splitIntoSentences,
     chunkSentences: chunkSentences,
-    chunkWithSentenceIndex: chunkWithSentenceIndex
+    chunkWithSentenceIndex: chunkWithSentenceIndex,
+    sniffUnsupported: sniffUnsupported,
+    decodeBytes: decodeBytes
   };
 });

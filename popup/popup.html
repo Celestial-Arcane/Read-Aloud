@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <title>ReadAloud</title>
   <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/voice-dropdown.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -23,6 +24,13 @@
         <option value="fr-FR">French (France)</option>
       </select>
     </label>
+    <label class="lang">Voice
+      <select id="voice" title="Voice for page and selected-text reading (the same voice setting as the reader)">
+        <option value="">Automatic</option>
+      </select>
+    </label>
+    <p id="voice-state" class="lang-state" aria-live="polite"></p>
+
     <p id="lang-state" class="lang-state" aria-live="polite">Language: English (manual)</p>
   </section>
 
@@ -46,11 +54,17 @@
 
   <section class="group quiet">
     <button id="clear-data" class="destructive" title="Delete saved voice, speed, pitch and reading positions from this device"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5h15"/><path d="M8 5V3.3A1.3 1.3 0 0 1 9.3 2h1.4A1.3 1.3 0 0 1 12 3.3V5"/><path d="M4 5l.8 11.2A1.7 1.7 0 0 0 6.5 17.8h7a1.7 1.7 0 0 0 1.7-1.6L16 5"/></svg> Clear saved data</button>
+    <button id="dark-mode" class="secondary" aria-pressed="false" title="Darken the page in this tab only, until the tab reloads or closes"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg> <span id="dark-mode-label">Dark mode: Off</span></button>
   </section>
 
   <p id="status" role="status"></p>
 
+  <script src="../piper/packaged.js"></script>
+  <script src="../shared/piper-pins.js"></script>
+  <script src="../shared/piper-download.js"></script>
+  <script src="../shared/voice-dropdown.js"></script>
   <script src="../shared/store.js"></script>
+  <script src="../shared/tts-engine.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
