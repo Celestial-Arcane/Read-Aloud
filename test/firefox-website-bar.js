@@ -19,7 +19,7 @@ const path = require("node:path");
 const EXT_DIR = path.resolve(__dirname, "..");
 const GECKODRIVER = path.join(os.homedir(), "browsers", "geckodriver");
 const FIREFOX = process.env.FIREFOX_BIN || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 // Firefox addresses extension pages by an internal UUID, not the addon id.
 // Pin it via the extensions.webextensions.uuids pref for deterministic URLs.
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
@@ -126,7 +126,7 @@ const mb = (b) => Math.round(b / 1048576);
     console.log("FIREFOX voices: fr-FR local=" + haveFr + " online-only=" + (onlineFr && !haveFr) + "; ar-MA local=" + haveAr);
     const chk = (c, m) => { console.log((c ? "  ok: " : "  FAIL: ") + m); if (!c) process.exitCode = 1; };
     // Start page reading the way the popup does (injection + READ_PAGE), recording utterance lang/voice at dispatch.
-    const start = await executeAsync(`const done=arguments[arguments.length-1]; (async()=>{ const all=await browser.tabs.query({}); const me=await browser.tabs.getCurrent(); const tab=all.filter(t=>!me||t.id!==me.id)[0];
+    const start = await executeAsync(`const done=arguments[arguments.length-1]; (async()=>{ for (let i=0;i<30&&!speechSynthesis.getVoices().length;i++) await new Promise(r=>setTimeout(r,100)); const vs=speechSynthesis.getVoices(); const pk=vs.find(x=>x.lang==='en-US')||vs.find(x=>/^en/i.test(x.lang)); if (pk) await browser.storage.local.set({settings:{voiceURI:pk.voiceURI}}); const all=await browser.tabs.query({}); const me=await browser.tabs.getCurrent(); const tab=all.filter(t=>!me||t.id!==me.id)[0];
       await browser.scripting.executeScript({target:{tabId:tab.id},func:()=>{ window.__sp=[]; const o=window.SpeechSynthesis.prototype.speak; window.SpeechSynthesis.prototype.speak=function(u){ window.__sp.push({t:u.text,l:u.lang,v:u.voice&&u.voice.name}); return o.call(this,u); }; }});
       await browser.scripting.executeScript({target:{tabId:tab.id},files:["/shared/store.js","/shared/text.js","/shared/tts-engine.js","/content/read-page.js"]});
       const r=(await browser.scripting.executeScript({target:{tabId:tab.id},func:()=>window.__readAloudMessage({type:"READ_PAGE",rate:1})}))[0].result;
