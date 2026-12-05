@@ -19,7 +19,7 @@ const path = require("node:path");
 const EXT_DIR = path.resolve(__dirname, "..");
 const GECKODRIVER = path.join(os.homedir(), "browsers", "geckodriver");
 const FIREFOX = process.env.FIREFOX_BIN || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 // Firefox addresses extension pages by an internal UUID, not the addon id.
 // Pin it via the extensions.webextensions.uuids pref for deterministic URLs.
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
@@ -114,6 +114,7 @@ const mb = (b) => Math.round(b / 1048576);
     await execute("setTimeout(()=>{location.href=arguments[0]},50); return true", [popupUrl]); await sleep(1500);
     await waitFor("popup", () => execute("return !!document.getElementById('clear-data')").then((v) => v || null), 20000);
     await execute("document.getElementById('clear-data').click(); return true");
+    await execute("document.getElementById('clear-data').click(); return true"); // second click confirms
     await sleep(800);
     const after = await executeAsync("const done=arguments[arguments.length-1]; browser.storage.local.get(['settings','positions']).then(r=>done(Object.keys(r).length), e=>done(String(e)))");
     const status = await execute("return document.getElementById('status').textContent");
