@@ -5,7 +5,7 @@ const fs=require("fs"),path=require("path"),net=require("net"),http=require("htt
 /* Needs: RA_FIREFOX = Firefox (ESR) executable and RA_GECKODRIVER = geckodriver (both required); RA_OUT = screenshot folder; a display or Xvfb on $DISPLAY (default :99). Run on Linux only; uses /tmp; other platforms untested. */
 const FIREFOX=process.env.RA_FIREFOX,GD=process.env.RA_GECKODRIVER; if(!FIREFOX||!GD||!fs.existsSync(FIREFOX)||!fs.existsSync(GD)){console.error("Set RA_FIREFOX and RA_GECKODRIVER to existing executables."); process.exit(2);}
 const OUT=process.env.RA_OUT||require("node:path").join(require("node:os").tmpdir(),"readaloud-test-out"); fs.mkdirSync(OUT,{recursive:true}); const FIXTURE=require("node:path").join(OUT,"fixture.txt"); fs.writeFileSync(FIXTURE,"The harbour festival begins on Friday evening. Vendors will sell fresh bread and olives.\n\nChildren can join the lantern parade at dusk.\n");
-const PORT=4491,UUID="11111111-2222-3333-4444-777777777777",EXT_ID="readaloud@instinct.local";
+const PORT=4491,UUID="11111111-2222-3333-4444-777777777777",EXT_ID=JSON.parse(require("fs").readFileSync(require("path").resolve(__dirname,"..","manifest.json"),"utf8")).browser_specific_settings.gecko.id;
 const EXT_DIR=path.resolve(__dirname,"..");
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let fail=0; const chk=(c,m)=>{console.log(c?"  ok:":"  FAIL:",m); if(!c) fail++;};
@@ -33,7 +33,7 @@ const proxy=http.createServer((q,r)=>{r.statusCode=403;r.end()}); proxy.on("conn
    const el=(await rq("POST",`${BASE}/session/${SID}/element`,{using:"css selector",value:"#file-input"})).value; const id=Object.values(el)[0]; await rq("POST",`${BASE}/session/${SID}/element/${id}/value`,{text:FIXTURE});
    await until(async()=>ev("return /^Loaded/.test(document.getElementById('progress').textContent)"),30000,"loaded"); await ev("const l=document.getElementById('language'); l.value='en'; l.dispatchEvent(new Event('change')); return 1"); await sleep(1500); };
  const reload=async()=>{ await rq("POST",`${BASE}/session/${SID}/execute/sync`,{script:"location.reload()",args:[]}); await sleep(1500); await setup(); };
- const play=async()=>{ await ev("document.getElementById('play').click(); return 1"); };
+ const play=async()=>{ await ev("document.getElementById('play-toggle').click(); return 1"); };
  const writeFile0=(name,size)=>ev("const w=new Worker(browser.runtime.getURL('piper/zz-test-writer.js')); return await new Promise((res,rej)=>{w.onmessage=e=>res(e.data); w.onerror=e=>rej(String(e.message||e.filename||'worker error')); w.postMessage({n:'"+name+"',s:"+size+"})})");
  const writeFile=async(name,size)=>{const r=await writeFile0(name,size); console.log('  info: writeFile',name,size,'->',JSON.stringify(r)); return r;};
 
@@ -129,7 +129,7 @@ const proxy=http.createServer((q,r)=>{r.statusCode=403;r.end()}); proxy.on("conn
    await rq("DELETE",`${BASE}/session/${SID}`); g.kill(); proxy.close(); console.log(fail?"FIREFOX CANCEL FAIL":"FIREFOX CANCEL PASS"); process.exit(fail?1:0);
   }
   fs.writeFileSync(BLOCK,"1"); await setup(); await rq("POST",`${BASE}/session/${SID}/window/rect`,{width:900,height:900});
-  console.log("  info picked:",await pickV()); await sleep(1500); let n0=await note(); chk(/high-quality/.test(n0)&&hf===0,"FH1 "+VN+" pre-download note with size and warning, no request: "+n0.slice(0,100));
+  console.log("  info picked:",await pickV()); await sleep(1500); let n0=await note(); chk(/not downloaded yet/.test(n0)&&/Nothing was fetched/.test(n0)&&hf===0,"FH1 "+VN+" pre-download note with size and warning, no request: "+n0.slice(0,100));
   fs.unlinkSync(BLOCK); let h0=hf; await noteBtn(0);
   await until(async()=>ev("return /is loaded/.test(document.getElementById('piper-note').textContent)"),240000,"loaded"); chk(hf>h0,"FH2 download started only after Download now ("+(hf-h0)+" CONNECTs)");
   const o=await opfs(); chk(o[VID+".onnx"]===SHA[0],"FH3 stored model size "+JSON.stringify(o)); chk((await shaOf())===SHA[1],"FH4 stored model sha256 equals the pinned value (Firefox)");
