@@ -19,6 +19,19 @@ const progressEl = document.getElementById("progress");
 const rateInput = document.getElementById("rate");
 const pitchInput = document.getElementById("pitch");
 const voiceSelect = document.getElementById("voice");
+/* Custom accessible voice listbox with inline per-voice download (his spec: arrow in front of each
+   undownloaded Piper voice, circular progress while downloading, gone at 100%). The native select
+   stays as the state store and fallback; this only enhances it. */
+const voiceDropdown = VoiceDropdown.attach(voiceSelect, {
+  /* The reader's options carry numeric indexes into speechSynthesis.getVoices(), not voiceURIs. */
+  piperIdOfOption: function (o) {
+    const i = parseInt(o.value, 10);
+    const list = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+    const v = list[i];
+    return v && typeof v.voiceURI === "string" && v.voiceURI.indexOf("piper:") === 0 ? v.voiceURI.slice(6) : null;
+  },
+  onStateChange: function () { updateVoiceNotice(voiceChoice()); }
+});
 
 let sentences = [];
 let sentenceEls = [];
@@ -312,22 +325,71 @@ async function extractPdfText(file, token) {
   }
 }
 
+/* Text and HTML are decoded from bytes: UTF-8 when valid, otherwise Windows-1256 or Windows-1252 when the bytes look like it, and a warning (fileNote) whenever the encoding is a guess or the text was repaired. */
+async function decodeTextFile(file) {
+  const d = RAText.decodeBytes(new Uint8Array(await file.arrayBuffer()));
+  fileNote = d.warning || "";
+  return d.text;
+}
+
 async function extractHtmlText(file) {
-  return RAText.normalizeExtractedText(RAHtml.htmlToText(await file.text()));
+  return RAText.normalizeExtractedText(RAHtml.htmlToText(await decodeTextFile(file)));
 }
 
 async function extractTxtText(file) {
-  return RAText.normalizeExtractedText(await file.text());
+  return RAText.normalizeExtractedText(await decodeTextFile(file));
+}
+
+/* ---------- File checks that run before anything is reset ---------- */
+
+const MAX_TEXT_BYTES = 10 * 1024 * 1024; // 10 MiB for text and HTML files (PDFs keep their own path)
+const fileMsg = document.getElementById("file-msg");
+let fileNote = "";
+function showFileMsg(text, kind) {
+  if (!fileMsg) return;
+  fileMsg.textContent = text || "";
+  fileMsg.dataset.kind = kind || "";
+  fileMsg.setAttribute("role", kind === "error" ? "alert" : "status");
+  fileMsg.hidden = !text;
+}
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|tiff?|heic|docx?|xlsx?|pptx?|odt|ods|odp|zip|rar|7z|gz|tgz|tar|epub|mobi|exe|dll|bin|iso|dmg|mp3|wav|ogg|flac|m4a|mp4|mov|avi|mkv|webm)$/i;
+const SUPPORTED_NOTE = "ReadAloud reads PDF (.pdf), plain text (.txt) and HTML (.html, .htm) files.";
+/* Returns an error text, or "" when the file may be opened. Reads only the first 8 KB. */
+async function checkFile(file) {
+  const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
+  if (isPdf) return "";
+  const name = shortName(file.name, 40);
+  if (BINARY_EXT.test(file.name) || /^(image|audio|video)\//.test(file.type)) {
+    return "\"" + name + "\" cannot be read: this file type is not supported. " + SUPPORTED_NOTE;
+  }
+  if (file.size > MAX_TEXT_BYTES) {
+    return "\"" + name + "\" is " + (file.size / 1048576).toFixed(1) + " MiB, which is over the 10 MiB limit for text and HTML files. Choose a smaller file.";
+  }
+  let kind = null;
+  try { kind = RAText.sniffUnsupported(new Uint8Array(await file.slice(0, 8192).arrayBuffer())); } catch (e) { /* unreadable: the load below reports it */ }
+  if (kind) return "\"" + name + "\" cannot be read: it looks like " + kind + ". " + SUPPORTED_NOTE;
+  return "";
 }
 
 /* ---------- Rendering and playback ---------- */
 
+/* Direction of the whole document from its first strong character (Hebrew, Arabic, Syriac, Thaana, NKo and Arabic presentation forms = rtl; any other letter = ltr). Set explicitly because every sentence carries its own dir="auto": an auto article would see no text of its own and fall back to ltr. */
+function documentDirection(list) {
+  const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/, LTR = /\p{L}/u;
+  for (const s of list) {
+    for (const ch of s) { if (RTL.test(ch)) return "rtl"; if (LTR.test(ch)) return "ltr"; }
+  }
+  return "ltr";
+}
+
 function renderSentences() {
   textView.innerHTML = "";
+  textView.setAttribute("dir", documentDirection(sentences));
   sentenceEls = sentences.map((s, i) => {
     const span = document.createElement("span");
     span.className = "sentence";
-    span.textContent = s + " ";
+    span.setAttribute("dir", "auto"); // each sentence picks its own direction from its first strong character, so the speaking bar (:dir() in reader.css) sits on the side the sentence starts, even in mixed-script documents
+    span.textContent = s; // the gap between sentences is a text node between the spans (below), so it sits on the article side, not inside an isolated span
     // Click-to-seek, made keyboard-operable (B8): focusable, button role,
     // Enter/Space starts reading from this sentence.
     span.tabIndex = 0;
@@ -349,6 +411,7 @@ function renderSentences() {
         if (playbackAllowed()) playFullFrom(i);
       }
     });
+    if (i > 0) textView.appendChild(document.createTextNode(" "));
     textView.appendChild(span);
     return span;
   });
@@ -522,6 +585,12 @@ function applyDetectedLanguage(text, name) {
 
 async function handleFile(file) {
   if (!file) return;
+  // A file that cannot be read is refused before anything is reset: the current document, playback and
+  // any scan in progress stay exactly as they were.
+  const refused = await checkFile(file);
+  if (refused) { showFileMsg(refused, "error"); return; }
+  showFileMsg("", "");
+  fileNote = "";
   const token = ++loadToken;
   cancelOcrBtn.hidden = true; // a replaced scan load must not leave its Cancel button on screen; OCR shows it again when it starts
   await stopOcr();
@@ -536,6 +605,7 @@ async function handleFile(file) {
     lastOcrPages = 0;
     const text = isPdf ? await extractPdfText(file, token) : isHtml ? await extractHtmlText(file) : await extractTxtText(file);
     if (token !== loadToken) return; // replaced or cancelled while loading
+    if (fileNote) showFileMsg(fileNote, "note");
     sentences = RAText.splitIntoSentences(text);
     if (!sentences.length) {
       resetDocument();
@@ -549,6 +619,7 @@ async function handleFile(file) {
     const savedIdx = await new Promise((r) => RAStore.loadPosition(currentFileKey, r));
     const startAt = savedIdx && savedIdx > 0 && savedIdx < sentences.length ? savedIdx : 0;
     engine.load(sentences, startAt);
+    setTransportEnabled(true);
     updateProgress(engine.getState());
     const tailMsg = startAt > 0 ? `resumed at ${startAt + 1} of ${sentences.length}. Press Play.` : `${sentences.length} sentences. Press Play.`;
     setFileStatus(`Loaded ${file.name}: ${tailMsg}`, `Loaded ${shortName(file.name)}: ${tailMsg}`);
@@ -577,6 +648,7 @@ function resetDocument() {
   textView.innerHTML = "";
   engine.stop();
   engine.load([], 0);
+  setTransportEnabled(false);
 }
 
 /* ---------- Voices ---------- */
@@ -710,11 +782,26 @@ dropZone.addEventListener("dragover", (e) => {
   dropZone.classList.add("dragover");
 });
 dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+// A file dropped anywhere else on the page must not make the browser open it and leave the reader.
+const isFileDrag = (e) => !!(e.dataTransfer && e.dataTransfer.types && Array.prototype.indexOf.call(e.dataTransfer.types, "Files") >= 0);
+window.addEventListener("dragover", (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  if (!dropZone.contains(e.target)) e.dataTransfer.dropEffect = "none";
+});
+window.addEventListener("drop", (e) => { if (isFileDrag(e)) e.preventDefault(); });
 dropZone.addEventListener("drop", (e) => {
   e.preventDefault();
   dropZone.classList.remove("dragover");
   handleFile(e.dataTransfer.files[0]);
 });
+
+// The player is visible before a file is chosen (voice, language, speed and pitch can be set
+// first); the transport buttons need a loaded document, so they stay disabled until one loads.
+function setTransportEnabled(on) {
+  ["play-toggle", "prev", "next"].forEach((id) => { const b = document.getElementById(id); if (b) b.disabled = !on; });
+}
+setTransportEnabled(false);
 
 // Single stateful transport toggle (Play / Pause / Resume in one button).
 // Mode, label and icon are synced from engine state in updateProgress().
@@ -722,6 +809,7 @@ document.getElementById("play-toggle").addEventListener("click", () => {
   const stNow = engine.getState();
   if (stNow.state === "speaking") { engine.pause(); return; }
   if (stNow.state === "paused") { if (playbackAllowed()) engine.resume(); return; } // gated like old Play: unavailable voice blocks with the notice, never switches voice
+  if (!sentences.length) return; // no document loaded yet: nothing to play
   if (!playbackAllowed()) return;
   lastSpeechError = null;
   if (truncatedAt >= 0 && stNow.state === "idle") { const k = truncatedAt; truncatedAt = -1; clearMark(); engine.load(sentences, k); }
@@ -764,12 +852,16 @@ document.addEventListener("keydown", (e) => {
   if (e.defaultPrevented) return;
   const tag = e.target && e.target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  /* Buttons and links own their Space/Enter activation: stealing Space here suppressed the
+     voice-list download ring's cancel-click (Space keyup on a focused button never fired)
+     and could start playback instead. Arrows and Escape stay global even on a focused button. */
+  if ((e.key === " " || e.key === "Spacebar" || e.key === "Enter") && (tag === "BUTTON" || tag === "A")) return;
   if (e.key === " " || e.key === "Spacebar") {
     e.preventDefault();
     const st = engine.getState ? engine.getState() : { state: "idle" };
     if (st.state === "speaking") engine.pause();
     else if (st.state === "paused") engine.resume();
-    else if (playbackAllowed()) { lastSpeechError = null; engine.play(); }
+    else if (playbackAllowed() && sentences.length) { lastSpeechError = null; engine.play(); }
   } else if (e.key === "ArrowLeft") { e.preventDefault(); engine.prev(); }
   else if (e.key === "ArrowRight") { e.preventDefault(); engine.next(); }
   else if (e.key === "Escape") { stopPlayback(); }
