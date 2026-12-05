@@ -97,7 +97,22 @@
   RAStore.loadSettings(function (s) { savedVoice = s.voiceURI || null; fillVoices(); });
   fillVoices();
 
-  document.getElementById("clear-data").addEventListener("click", function () {
+  /* Clear saved data asks for a second click within 5 seconds before deleting anything. */
+  var clearBtn = document.getElementById("clear-data");
+  var clearArmed = null;
+  var clearOrigHTML = clearBtn.innerHTML;
+  function disarmClear() {
+    if (clearArmed) { clearTimeout(clearArmed); clearArmed = null; }
+    clearBtn.innerHTML = clearOrigHTML;
+  }
+  clearBtn.addEventListener("click", function () {
+    if (!clearArmed) {
+      clearBtn.textContent = "Click again to clear saved data";
+      clearArmed = setTimeout(disarmClear, 5000);
+      setStatus("Click again within 5 seconds to confirm.");
+      return;
+    }
+    disarmClear();
     RAStore.clearAll(function () {
       setStatus("Saved settings and reading positions cleared.");
     });
