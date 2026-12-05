@@ -18,7 +18,7 @@ const path = require("node:path");
 const EXT_DIR = path.resolve(__dirname, "..");
 const GECKODRIVER = path.join(os.homedir(), "browsers", "geckodriver");
 const FIREFOX = process.env.FIREFOX_BIN || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
-const EXT_ID = "readaloud@instinct.local";
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id; // read from the manifest, not hard-coded
 // Firefox addresses extension pages by an internal UUID, not the addon id.
 // Pin it via the extensions.webextensions.uuids pref for deterministic URLs.
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
@@ -95,6 +95,7 @@ async function waitFor(desc, fn, timeoutMs) {
     for (const [label, file, re] of cases) {
       await upload(FIX("sample.pdf")); await settle(/Loaded/);
       await upload(file); let msg;
+      for (let w = 0; w < 50 && /^Loaded sample/.test(await prog()); w++) await sleep(100); /* the earlier file's Loaded status is stale until the new load starts */
       try { await settle(/Loaded|Could not read|No readable|cancelled/, 110000); msg = await prog(); } catch (e) { msg = "TIMEOUT: " + (await prog()); }
       const st = await state();
       const stale = /reads text aloud/i.test(await execute("return document.getElementById('text-view').textContent"));
