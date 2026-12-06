@@ -287,7 +287,14 @@
     var leftText = left.filter(function (i) { return i.str && i.str.trim(); }).length;
     var rightText = right.filter(function (i) { return i.str && i.str.trim(); }).length;
     if (leftText < 4 || rightText < 4) return [items];
-    return [left, right];
+    // A right-to-left page (Arabic, Hebrew) is read from the right-hand column first.
+    var rtl = 0, ltr = 0;
+    for (var m = 0; m < items.length; m++) {
+      var str = (items[m] && items[m].str) || "";
+      rtl += (str.match(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+      ltr += (str.match(/[A-Za-z]/g) || []).length;
+    }
+    return rtl > ltr ? [right, left] : [left, right];
   }
 
   /*

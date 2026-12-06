@@ -342,7 +342,8 @@ async function extractTxtText(file) {
 
 /* ---------- File checks that run before anything is reset ---------- */
 
-const MAX_TEXT_BYTES = 10 * 1024 * 1024; // 10 MiB for text and HTML files (PDFs keep their own path)
+const MAX_TEXT_BYTES = 10 * 1024 * 1024; // 10 MiB for text and HTML files
+const MAX_PDF_BYTES = 100 * 1024 * 1024; // 100 MiB for PDFs (value is a proposal, not yet measured)
 const fileMsg = document.getElementById("file-msg");
 let fileNote = "";
 function showFileMsg(text, kind) {
@@ -357,8 +358,12 @@ const SUPPORTED_NOTE = "ReadAloud reads PDF (.pdf), plain text (.txt) and HTML (
 /* Returns an error text, or "" when the file may be opened. Reads only the first 8 KB. */
 async function checkFile(file) {
   const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
-  if (isPdf) return "";
   const name = shortName(file.name, 40);
+  if (isPdf) {
+    return file.size > MAX_PDF_BYTES
+      ? "\"" + name + "\" is " + (file.size / 1048576).toFixed(1) + " MiB, which is over the 100 MiB limit for PDF files. Choose a smaller file."
+      : "";
+  }
   if (BINARY_EXT.test(file.name) || /^(image|audio|video)\//.test(file.type)) {
     return "\"" + name + "\" cannot be read: this file type is not supported. " + SUPPORTED_NOTE;
   }

@@ -203,15 +203,27 @@
     });
   }
 
+  /* Pause / Resume / Stop only act on a reader that is running: idle = all three disabled,
+   * speaking = Pause + Stop, paused = Resume + Stop. */
+  function showTransport(state) {
+    var speaking = state === "speaking", paused = state === "paused";
+    document.getElementById("pause").disabled = !speaking;
+    document.getElementById("resume").disabled = !paused;
+    document.getElementById("stop").disabled = !(speaking || paused);
+  }
+  showTransport("idle");
   function sendToTab(msg) {
     withActiveTab(function (tab) {
-      chrome.tabs.sendMessage(tab.id, msg).catch(function () { /* no reader active; ignore */ });
+      chrome.tabs.sendMessage(tab.id, msg).then(function (st) {
+        showTransport(msg.type === "STOP" ? "idle" : (st && st.state) || "idle");
+      }).catch(function () { showTransport("idle"); /* no reader active */ });
     });
   }
 
   // B4: reflect live playback state when the popup is (re)opened.
   withActiveTab(function (tab) {
     chrome.tabs.sendMessage(tab.id, { type: "STATE" }).then(function (st) {
+      if (st) showTransport(st.state);
       if (st && st.total && st.state !== "idle") {
         setStatus("Reading sentence " + (st.index + 1) + " of " + st.total + " — " + st.state + ".");
       }
@@ -238,6 +250,7 @@
         if (!resp) {
           setStatus("No response from the page. Try reloading the tab.", true);
         } else if (resp.ok) {
+          showTransport("speaking");
           setStatus("Reading " + resp.sentences + " sentences" + (resp.langLabel ? " in " + resp.langLabel + (resp.detected ? " (detected)" : "") : "") + "." +
             (resp.uncertain ? " The language could not be detected with confidence, so " + resp.langLabel + (resp.fromPref ? " (your last choice)" : " (the default)") + " was used. Pick a language above to change it." : ""));
         } else if (resp.lang && resp.lang !== "en-US" && (resp.reason === "no-lang-voice" || resp.reason === "no-local-voice")) {

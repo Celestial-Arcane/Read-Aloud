@@ -204,3 +204,17 @@ test("normalizeExtractedText keeps legitimate multilingual and formatting charac
     assert.equal(out.replace(/\s+/g, " "), s.replace(/[\u200E\u200F]/g, "").replace(/\s+/g, " "), JSON.stringify(s));
   }
 });
+
+test("splitColumns returns the right-hand column first on a right-to-left page", () => {
+  const it = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y] });
+  const items = [];
+  for (let i = 0; i < 5; i++) { items.push(it("\u0627\u0644\u0639\u0645\u0648\u062f \u0627\u0644\u0623\u064a\u0645\u0646 " + i, 330, 700 - i * 14)); }
+  for (let i = 0; i < 5; i++) { items.push(it("\u0627\u0644\u0639\u0645\u0648\u062f \u0627\u0644\u0623\u064a\u0633\u0631 " + i, 50, 700 - i * 14)); }
+  const cols = RAText.splitColumns(items);
+  assert.equal(cols.length, 2);
+  assert.ok(cols[0][0].transform[4] >= 330, "right column first");
+  const en = [];
+  for (let i = 0; i < 5; i++) { en.push(it("right text " + i, 330, 700 - i * 14)); en.push(it("left text " + i, 50, 700 - i * 14)); }
+  const c2 = RAText.splitColumns(en);
+  assert.ok(c2[0][0].transform[4] < 330, "left-to-right page keeps left column first");
+});
