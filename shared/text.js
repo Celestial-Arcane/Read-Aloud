@@ -386,7 +386,62 @@
     }
     return glyphs >= 2 && falling > 0 && falling >= rising;
   }
+  /*
+   * Visual-order line made of positioned items (Chrome print-to-PDF and
+   * similar): the items run left to right on the page, Arabic glyphs are
+   * stored as presentation forms, and pdf.js has already put the characters
+   * INSIDE a multi-character item into logical order. The logical line is
+   * the items in reverse order with every item kept intact; runs of Latin
+   * letters and digits (items that are not right-to-left) keep their own
+   * left-to-right order. Presentation forms are folded to letters with NFKC.
+   */
+  var RTL_CHAR = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+  var LTR_CHAR = /[A-Za-z0-9]/;
+  function visualItemsToLogical(items) {
+    var rev = [];
+    for (var i = items.length - 1; i >= 0; i--) {
+      var t0 = items[i].str || "";
+      // a Latin/digit item whose trailing punctuation was stored first: ".PDF" -> "PDF."
+      var lead = /^([.,;:!?]+)([^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*[A-Za-z0-9][^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*)$/.exec(t0);
+      if (lead) t0 = lead[2] + lead[1];
+      rev.push(t0);
+    }
+    var kind = rev.map(function (t) { return RTL_CHAR.test(t) ? "r" : LTR_CHAR.test(t) ? "l" : "n"; });
+    var out = [];
+    var j = 0;
+    while (j < rev.length) {
+      if (kind[j] !== "l") { out.push(rev[j]); j++; continue; }
+      var end = j; // last LTR item of this run; neutrals between LTR items belong to it
+      for (var k = j + 1; k < rev.length; k++) {
+        if (kind[k] === "l") end = k;
+        else if (kind[k] === "r") break;
+      }
+      for (var m = end; m >= j; m--) out.push(rev[m]);
+      j = end + 1;
+    }
+    var line = out.join("");
+    if (line.normalize) line = line.normalize("NFKC");
+    return line.replace(/\s+/g, " ").trim();
+  }
   function lineFromItems(items) {
+    if (!logicalGlyphRuns(items)) {
+      var pres = 0, latinItems = 0, rising = 0, falling = 0, lastX = null;
+      for (var a = 0; a < items.length; a++) {
+        var st = items[a].str || "";
+        if (PRESENTATION.test(st)) pres++;
+        else if (/[A-Za-z]{3,}/.test(st)) latinItems++;
+        var xx = items[a].transform ? items[a].transform[4] : null;
+        if (xx !== null && lastX !== null && st.trim()) { if (xx > lastX + 0.01) rising++; else if (xx < lastX - 0.01) falling++; }
+        if (xx !== null && st.trim()) lastX = xx;
+      }
+      var multiVisual = false;
+      for (var b = 0; b < items.length; b++) {
+        var pm = ((items[b].str || "").match(/[\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+        if (pm >= 2) multiVisual = true;
+      }
+      // Items that pack several presentation forms are whole visual runs: leave them to the older repair.
+      if (pres >= 2 && rising > falling && !multiVisual) return visualItemsToLogical(items);
+    }
     var ordered = items;
     if (logicalGlyphRuns(items)) {
       ordered = [];
