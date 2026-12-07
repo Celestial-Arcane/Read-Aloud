@@ -218,3 +218,41 @@ test("splitColumns returns the right-hand column first on a right-to-left page",
   const c2 = RAText.splitColumns(en);
   assert.ok(c2[0][0].transform[4] < 330, "left-to-right page keeps left column first");
 });
+
+test("lineFromItems: wkhtmltopdf-style stream (words left to right, glyphs of a word in logical order) is not flipped by the repair", () => {
+  // Two words, each written rightmost glyph first, the second word further right.
+  // Logical words: "\u0645\u0646" and "\u0645\u0633\u062a\u0646\u062f" in presentation forms.
+  const w1 = ["\ufee3", "\ufee6"]; // x falling
+  const w2 = ["\ufee3", "\ufeb4", "\ufe98", "\ufee8", "\ufeaa"];
+  const mk = (str, x) => ({ str, transform: [1, 0, 0, 1, x, 700] });
+  const items = [
+    ...w1.map((c, i) => mk(c, 130 - i * 10)),
+    mk(" ", 140),
+    ...w2.map((c, i) => mk(c, 200 - i * 10)),
+  ];
+  // Visual line order is word 1 on the left, word 2 on the right, so logical order is word 2 then word 1.
+  assert.equal(RAText.fixVisualOrderRtl(RAText.lineFromItems(items)), "\u0645\u0633\u062a\u0646\u062f \u0645\u0646");
+});
+
+test("lineFromItems: visual-order glyph streams (x rising) and plain lines are unchanged", () => {
+  const visual = ["\ufeaa", "\ufee8", "\ufe98", "\ufeb4", "\ufee3", " ", "\ufee6", "\ufee3"];
+  const items = visual.map((str, i) => ({ str, transform: [1, 0, 0, 1, 100 + i * 10, 700] }));
+  assert.equal(RAText.lineFromItems(items), visual.join(" ").trim());
+  assert.equal(RAText.fixVisualOrderRtl(RAText.lineFromItems(items)), RAText.fixVisualOrderRtl(visual.join(" ")));
+  // Plain English and logical Arabic with x falling are never reordered (no presentation forms).
+  const en = ["Hello", "world"].map((str, i) => ({ str, transform: [1, 0, 0, 1, 300 - i * 50, 700] }));
+  assert.equal(RAText.lineFromItems(en), "Hello world");
+  const ar = ["\u0645\u0646", "\u0647\u0630\u0627"].map((str, i) => ({ str, transform: [1, 0, 0, 1, 300 - i * 50, 700] }));
+  assert.equal(RAText.lineFromItems(ar), "\u0645\u0646 \u0647\u0630\u0627");
+  assert.equal(RAText.lineFromItems([]), "");
+});
+
+test("splitIntoSentences keeps a stray punctuation-only segment out of its own sentence", () => {
+  const ar = RAText.splitIntoSentences(". \u0627\u0644\u062c\u0645\u0644\u0629 \u0627\u0644\u0623\u0648\u0644\u0649 \u0647\u0646\u0627. \u0627\u0644\u062c\u0645\u0644\u0629 \u0627\u0644\u062b\u0627\u0646\u064a\u0629.");
+  assert.equal(ar.length, 2);
+  assert.ok(ar.every((s) => /[\u0600-\u06FF]/.test(s)));
+  assert.equal(ar[0], ". \u0627\u0644\u062c\u0645\u0644\u0629 \u0627\u0644\u0623\u0648\u0644\u0649 \u0647\u0646\u0627.");
+  assert.deepEqual(RAText.splitIntoSentences("Hello there. Second one."), ["Hello there.", "Second one."]);
+  assert.deepEqual(RAText.splitIntoSentences("Wait... what?"), RAText.splitIntoSentences("Wait... what?"));
+  assert.equal(RAText.splitIntoSentences(".").length, 1);
+});
