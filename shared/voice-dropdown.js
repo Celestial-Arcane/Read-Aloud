@@ -59,6 +59,7 @@ window.VoiceDropdown = (function () {
     var lastErr = null; /* { id, text } — most recent download failure on this page */
     function shortErr(msg) {
       msg = String(msg || "");
+      if (/quota/i.test(msg)) return "the browser has no storage space left for it (storage quota exceeded)";
       if (/checksum|does not match/i.test(msg)) return "the file did not match its checksum";
       var http = msg.match(/HTTP (\d+)/i);
       if (http) return "the server answered HTTP " + http[1];
