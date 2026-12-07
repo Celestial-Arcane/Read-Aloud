@@ -2556,6 +2556,21 @@
       });
     });
   }
+  /* Persist the freshly downloaded copies. If a write fails (for example the storage quota is full), the entry
+     it had just created is a 0-byte file: remove whatever this call created, so no empty or half pair is left. */
+  function persistFresh(dir, jres, mres, jfile, file, jb, mb) {
+    return (jres.fresh ? writeStored(dir, jfile, jb) : Promise.resolve()).then(function() {
+      return mres.fresh ? writeStored(dir, file, mb) : undefined;
+    }).catch(function(e) {
+      return Promise.all([jres.fresh ? removeStored(dir, jfile) : null, mres.fresh ? removeStored(dir, file) : null]).then(function() { throw e; });
+    });
+  }
+  /* Text the page gets for a failed job. A full storage quota says so instead of a generic stop. */
+  function errorText(err) {
+    var msg = String(err && err.message || err);
+    if ((err && err.name === "QuotaExceededError") || /quota/i.test(msg)) return "storage quota exceeded: " + msg;
+    return msg;
+  }
   function loadVoice(id, allowNet) {
     if (sessions[id]) return sessions[id];
     var v = voiceInfo(id), file = id + ".onnx", jfile = id + ".onnx.json";
@@ -2567,7 +2582,7 @@
         return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id, v.sha, allowNet, v.jsonSize || 0, grand).then(function(mres) {
           var mb = mres.bytes;
           /* Both files verified: only now persist freshly downloaded copies, so a cancel or failure mid-download leaves nothing behind. Packaged and already-stored copies write nothing. */
-          var persist = (jres.fresh ? writeStored(dir, jfile, jb) : Promise.resolve()).then(function() { return mres.fresh ? writeStored(dir, file, mb) : undefined; });
+          var persist = persistFresh(dir, jres, mres, jfile, file, jb, mb);
           return persist.then(function() {
           j.wasm.wasmPaths = base;
           j.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, (navigator.hardwareConcurrency || 2)) : 1; /* scratch d54: force 2 threads on a 1 vCPU host, configuration feasibility only */
@@ -2678,7 +2693,7 @@
       self.postMessage({ id: m.id, ab, ms: Math.round(performance.now() - t0) }, [ab]);
     });
     job.catch(function(err) {
-      self.postMessage({ id: m.id, error: String(err && err.message || err) });
+      self.postMessage({ id: m.id, error: errorText(err) });
     });
   };
   self.postMessage({ ready: true });
