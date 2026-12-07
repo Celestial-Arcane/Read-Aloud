@@ -128,6 +128,7 @@
 
   // A segment made only of closing quotes/brackets belongs to the sentence
   // before it (He said "Stop." / « Bonjour. »).
+  var MARKS_ONLY = /^[.,;:!?\u2026\u061F\u060C]+$/;
   var CLOSER_START = /^[»"'”’)\]]+/;
 
   function mergeClosers(pieces) {
@@ -181,9 +182,19 @@
       for (var k = 0; k < segs.length; k++) pieces.push(segs[k]);
     }
     var sentences = [];
+    var carry = "";
     for (var i = 0; i < pieces.length; i++) {
       var s = pieces[i].split(PROTECT).join(".").trim();
-      if (s.length > 0) sentences.push(s);
+      if (s.length === 0) continue;
+      // A segment of only sentence marks (a stray "." ahead of an RTL line)
+      // is not a sentence: keep it with the sentence that follows.
+      if (MARKS_ONLY.test(s)) { carry += s; continue; }
+      sentences.push(carry ? carry + " " + s : s);
+      carry = "";
+    }
+    if (carry) {
+      if (sentences.length) sentences[sentences.length - 1] += carry;
+      else sentences.push(carry);
     }
     return sentences;
   }
@@ -348,6 +359,54 @@
     return lines.join("\n");
   }
 
+  /*
+   * Text of one PDF line from its positioned items. Some generators (for
+   * example wkhtmltopdf) write Arabic as one presentation-form glyph per
+   * item with the words left to right but the glyphs of each word in
+   * LOGICAL order, so x falls inside a word and jumps right between words.
+   * fixVisualOrderRtl expects a fully visual stream (x rising), and reversing
+   * such a line flips the letters of every word. When the presentation-form
+   * items of a line show that pattern, each falling run of items is put into
+   * left-to-right order first so the existing repair gets what it expects.
+   * Every other line is joined in stream order, as before.
+   */
+  var PRESENTATION = /[\uFB50-\uFDFF\uFE70-\uFEFF]/;
+  function logicalGlyphRuns(items) {
+    var glyphs = 0, falling = 0, rising = 0, lastX = null;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it.str || !it.str.trim() || !it.transform) continue;
+      if (PRESENTATION.test(it.str)) glyphs++;
+      var x = it.transform[4];
+      if (lastX !== null) {
+        if (x < lastX - 0.01) falling++;
+        else if (x > lastX + 0.01) rising++;
+      }
+      lastX = x;
+    }
+    return glyphs >= 2 && falling > 0 && falling >= rising;
+  }
+  function lineFromItems(items) {
+    var ordered = items;
+    if (logicalGlyphRuns(items)) {
+      ordered = [];
+      var run = [];
+      for (var i = 0; i < items.length; i++) {
+        var x = items[i].transform ? items[i].transform[4] : null;
+        var px = run.length && run[run.length - 1].transform ? run[run.length - 1].transform[4] : null;
+        if (run.length && !(x !== null && px !== null && x < px - 0.01)) {
+          ordered = ordered.concat(run.reverse());
+          run = [];
+        }
+        run.push(items[i]);
+      }
+      ordered = ordered.concat(run.reverse());
+    }
+    var line = "";
+    for (var k = 0; k < ordered.length; k++) line += ordered[k].str + " ";
+    return line.trim();
+  }
+
   // Start of the word at a character offset. A click inside a word gives that
   // word's first letter; a click on spaces gives the next word. Returns -1
   // when no word follows the offset in this text.
@@ -439,6 +498,7 @@
     splitColumns: splitColumns,
     splitOnScriptSwitch: splitOnScriptSwitch,
     fixVisualOrderRtl: fixVisualOrderRtl,
+    lineFromItems: lineFromItems,
     normalizeWhitespace: normalizeWhitespace,
     normalizeExtractedText: normalizeExtractedText,
     dehyphenate: dehyphenate,
