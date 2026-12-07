@@ -295,21 +295,22 @@ async function extractPdfText(file, token) {
     // for ordinary single-column pages, leaving behavior unchanged).
     for (const columnItems of RAText.splitColumns(content.items)) {
       let lastY = null;
-      let line = "";
+      let lineItems = [];
       for (const item of columnItems) {
         const y = item.transform ? item.transform[5] : null;
         if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
-          out.push(line.trim());
-          line = "";
+          out.push(RAText.lineFromItems(lineItems));
+          lineItems = [];
         }
-        line += item.str + (item.hasEOL ? "" : " ");
+        lineItems.push(item);
         lastY = y;
         // Empty hasEOL items are line-break markers: flush the pending line
         // once, never as a blank line (a blank line here would break
         // de-hyphenation of words split across lines).
-        if (item.hasEOL) { if (line.trim()) out.push(line.trim()); line = ""; lastY = null; }
+        if (item.hasEOL) { const l = RAText.lineFromItems(lineItems); if (l) out.push(l); lineItems = []; lastY = null; }
       }
-      if (line.trim()) out.push(line.trim());
+      const rest = RAText.lineFromItems(lineItems);
+      if (rest) out.push(rest);
     }
     out.push(""); // paragraph break between pages
   }
