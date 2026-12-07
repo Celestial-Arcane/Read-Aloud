@@ -237,7 +237,7 @@ test("lineFromItems: wkhtmltopdf-style stream (words left to right, glyphs of a 
 test("lineFromItems: visual-order glyph streams (x rising) and plain lines are unchanged", () => {
   const visual = ["\ufeaa", "\ufee8", "\ufe98", "\ufeb4", "\ufee3", " ", "\ufee6", "\ufee3"];
   const items = visual.map((str, i) => ({ str, transform: [1, 0, 0, 1, 100 + i * 10, 700] }));
-  assert.equal(RAText.lineFromItems(items), visual.join(" ").trim());
+  assert.equal(RAText.lineFromItems(items), "\u0645\u0646 \u0645\u0633\u062a\u0646\u062f");
   assert.equal(RAText.fixVisualOrderRtl(RAText.lineFromItems(items)), RAText.fixVisualOrderRtl(visual.join(" ")));
   // Plain English and logical Arabic with x falling are never reordered (no presentation forms).
   const en = ["Hello", "world"].map((str, i) => ({ str, transform: [1, 0, 0, 1, 300 - i * 50, 700] }));
@@ -255,4 +255,25 @@ test("splitIntoSentences keeps a stray punctuation-only segment out of its own s
   assert.deepEqual(RAText.splitIntoSentences("Hello there. Second one."), ["Hello there.", "Second one."]);
   assert.deepEqual(RAText.splitIntoSentences("Wait... what?"), RAText.splitIntoSentences("Wait... what?"));
   assert.equal(RAText.splitIntoSentences(".").length, 1);
+});
+
+test("lineFromItems: visual-order presentation-form items keep multi-character items intact and fold to letters", () => {
+  // x rising; single glyph items are visual, the item with inner spaces is already logical (pdf.js bidi)
+  const strs = ["\uFEAA", "\uFEA4", "\u0645 \u0648\u0627", "\uFEED", "\u0020", "\uFEFB"];
+  const items = strs.map((str, i) => ({ str, transform: [1, 0, 0, 1, 10 + i * 20, 700] }));
+  const line = RAText.lineFromItems(items);
+  assert.equal(line, "\u0644\u0627 \u0648\u0645 \u0648\u0627\u062d\u062f");
+  assert.equal(RAText.fixVisualOrderRtl(line), line);
+});
+
+test("lineFromItems: Latin and digit items inside a visual Arabic line keep their order", () => {
+  const strs = ["\uFEAA", "\uFEA4", "2", "0", "2", "4", "\uFEED"];
+  const items = strs.map((str, i) => ({ str, transform: [1, 0, 0, 1, 10 + i * 10, 700] }));
+  assert.equal(RAText.lineFromItems(items), "\u06482024\u062d\u062f");
+});
+
+test("lineFromItems: a Latin item with leading punctuation in a visual Arabic line gets the punctuation back at its end", () => {
+  const strs = [".PDF", "\uFEAA", "\uFEA4"];
+  const items = strs.map((str, i) => ({ str, transform: [1, 0, 0, 1, 10 + i * 30, 700] }));
+  assert.equal(RAText.lineFromItems(items), "\u062d\u062fPDF.".replace("\u062f", "\u062f"));
 });
