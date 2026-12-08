@@ -1,0 +1,22 @@
+/* A document read to the end starts from the top again after a reload (Chromium headless, mock speech with auto-end). */
+const fs=require("node:fs"),os=require("node:os"),path=require("node:path");
+const puppeteer=require(process.env.RA_PUPPETEER_CORE||"puppeteer-core");
+const EXT=path.resolve(__dirname,".."),CHROME=process.env.RA_CHROME;const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const MOCK=fs.readFileSync(path.join(__dirname,"fixtures/mock-speech.js"),"utf8");
+let fail=0;const chk=(c,m)=>{console.log(c?"  ok:":"  FAIL:",m);if(!c)fail++;};
+(async()=>{const dst=fs.mkdtempSync("/tmp/ra-pr-ext-");for(const i of ["shared","content","popup","reader","icons","vendor","piper","test","manifest.json"])fs.cpSync(path.join(EXT,i),path.join(dst,i),{recursive:true});
+ const txt=path.join(os.tmpdir(),"ra-pr-doc.txt");fs.writeFileSync(txt,"One sentence here. Two sentence here. Three sentence here. Four sentence here. Five sentence here. Six sentence here.");
+ const b=await puppeteer.launch({executablePath:CHROME,headless:"new",args:["--no-sandbox","--disable-gpu","--disable-features=DisableLoadExtensionCommandLineSwitch","--load-extension="+dst,"--disable-extensions-except="+dst,"--user-data-dir="+fs.mkdtempSync(path.join(os.tmpdir(),"ra-pr-p-"))]});
+ const sw=await b.waitForTarget(t=>t.type()==="service_worker",{timeout:15000});const id=new URL(sw.url()).host;
+ const open=async()=>{const p=await b.newPage();await p.evaluateOnNewDocument(MOCK);await p.goto(`chrome-extension://${id}/reader/reader.html`);await sleep(600);await (await p.$("#file-input")).uploadFile(txt);await p.waitForFunction(()=>/^Loaded/.test(document.getElementById("progress").textContent),{timeout:30000});await sleep(300);return p;};
+ const status=(p)=>p.evaluate(()=>document.getElementById("progress").textContent);
+ let p=await open();
+ await p.evaluate(()=>document.documentElement.setAttribute("data-mock-auto-end","1000"));
+ await p.click("#play-toggle");
+ await p.waitForFunction(()=>/idle/.test(document.getElementById("progress").textContent)||document.getElementById("progress").textContent===""||/Press Play/.test(document.getElementById("progress").textContent),{timeout:30000}).catch(()=>{});await p.waitForFunction(()=>/Press Play|idle/.test(document.getElementById("progress").textContent),{timeout:30000}).catch(()=>{});
+ await sleep(9000);
+ const pos=await p.evaluate(()=>new Promise(r=>chrome.storage.local.get("positions",x=>r(x.positions))));
+ const keys=Object.keys(pos||{});chk(keys.length===1&&pos[keys[0]].i===0,"after reading to the end the saved position is 0 (got "+JSON.stringify(pos)+")");
+ await p.close();
+ p=await open();const st=await status(p);chk(!/resumed/.test(st),"reload after a full read does not resume ("+st+")");
+ await b.close();console.log(fail?"POSITION RESET FAIL":"POSITION RESET PASS");process.exit(fail?1:0);})().catch(e=>{console.log("FAIL",e);process.exit(1)});
