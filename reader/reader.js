@@ -223,6 +223,48 @@ function wordLikeShare(text) {
   const words = (text.match(/[A-Za-z\u00C0-\u024F]{3,}|[\u0600-\u06FF]{3,}/g) || []).join("");
   return words.length / compact.length;
 }
+// Tesseract sometimes drops a whole line of an Arabic scan without any sign
+// (seen with the packaged data at some page scales). When the first pass reads
+// as mostly Arabic, read the page once more from a black-and-white copy with
+// Arabic listed first, and keep that result only if it holds at least as much
+// Arabic. Latin pages never take this path, so their results are unchanged.
+function arabicLetters(t) { return (String(t).match(/[\u0600-\u06FF]/g) || []).length; }
+function binarizedCopy(src) {
+  const c = document.createElement("canvas");
+  c.width = src.width; c.height = src.height;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(src, 0, 0);
+  const img = ctx.getImageData(0, 0, c.width, c.height), d = img.data, hist = new Array(256).fill(0);
+  for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0; d[i] = g; hist[g]++; }
+  const total = c.width * c.height;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sb = 0, wb = 0, best = -1, th = 128;
+  for (let i = 0; i < 256; i++) {
+    wb += hist[i]; if (!wb) continue;
+    const wf = total - wb; if (!wf) break;
+    sb += i * hist[i];
+    const mb = sb / wb, mf = (sum - sb) / wf, v = wb * wf * (mb - mf) * (mb - mf);
+    if (v > best) { best = v; th = i; }
+  }
+  for (let i = 0; i < d.length; i += 4) { const v = d[i] > th ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+async function arabicSecondPass(worker, canvas, text, rec) {
+  const ar = arabicLetters(text), la = (String(text).match(/[A-Za-z]/g) || []).length;
+  if (ar < 10 || ar < la * 0.5) return text;
+  const bin = binarizedCopy(canvas);
+  try {
+    await worker.reinitialize("ara+eng+fra");
+    const r = await rec(bin);
+    const t2 = r.data.text || "";
+    return arabicLetters(t2) >= ar ? t2 : text;
+  } finally {
+    bin.width = bin.height = 0;
+    try { await worker.reinitialize("eng+ara+fra"); } catch (e) { /* worker ended */ }
+  }
+}
+
 async function recognizePage(worker, canvas, alive) {
   const rec = async (c) => { if (!alive()) throw new Error("cancelled"); return worker.recognize(c); };
   const ranges = findColumnRanges(canvas);
@@ -231,8 +273,9 @@ async function recognizePage(worker, canvas, alive) {
     for (const [a, b] of ranges) {
       const c = cropColumn(canvas, a, b);
       const r = await rec(c);
+      const colText = await arabicSecondPass(worker, c, r.data.text || "", rec);
       c.width = c.height = 0;
-      parts.push((r.data.text || "").trim());
+      parts.push(colText.trim());
     }
     const all = parts.join(" ");
     const ar = (all.match(/[\u0600-\u06FF]/g) || []).length, la = (all.match(/[A-Za-z]/g) || []).length;
@@ -241,6 +284,7 @@ async function recognizePage(worker, canvas, alive) {
   }
   const res = await rec(canvas);
   let best = res.data, bestText = best.text || "";
+  const firstPass = best;
   // Wrong orientation (a sideways or upside-down scan) produces scattered
   // one- and two-character fragments, even when the engine reports a middling
   // confidence. When the text does not look like words, try the other
@@ -255,6 +299,7 @@ async function recognizePage(worker, canvas, alive) {
       if (share >= bestShare + 0.25 && (r.data.confidence || 0) >= 60) { best = r.data; bestText = r.data.text || ""; bestShare = share; }
     }
   }
+  if (best === firstPass) bestText = await arabicSecondPass(worker, canvas, bestText, rec);
   return RAText.splitOnScriptSwitch(bestText.trim());
 }
 
@@ -293,6 +338,7 @@ async function extractPdfText(file, token) {
     // Multi-column pages: rebuild each column independently so columns do
     // not interleave line by line (RAText.splitColumns returns one column
     // for ordinary single-column pages, leaving behavior unchanged).
+    const pageStart = out.length;
     for (const columnItems of RAText.splitColumns(content.items)) {
       let lastY = null;
       let lineItems = [];
@@ -312,6 +358,9 @@ async function extractPdfText(file, token) {
       const rest = RAText.lineFromItems(lineItems);
       if (rest) out.push(rest);
     }
+    // A sentence cut by the page break stays one sentence: drop the blank line left by the previous page.
+    if (pageStart > 1 && out[pageStart - 1] === "" && out.length > pageStart && out[pageStart - 2] &&
+        RAText.continuesAcrossPages(out[pageStart - 2], out[pageStart])) out.splice(pageStart - 1, 1);
     out.push(""); // paragraph break between pages
   }
   if (out.length) segments.push({ ocr: false, text: out.join("\n") });
