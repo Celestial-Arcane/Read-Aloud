@@ -93,3 +93,45 @@ test("language mode persists, only allow-listed values, partial saves keep it, c
   s = await new Promise((r) => Store.loadSettings(r));
   assert.equal(s.lang, null); assert.equal(s.manualLang, null);
 });
+
+test("loadSettings clamps stored speed and pitch to the slider range 0.5 to 2", async () => {
+  const load = async (v) => { await new Promise((r) => Store.saveSettings({ rate: v, pitch: v }, r)); return new Promise((r) => Store.loadSettings(r)); };
+  let s = await load(999);
+  assert.equal(s.rate, 2); assert.equal(s.pitch, 2);
+  s = await load(-5);
+  assert.equal(s.rate, 0.5); assert.equal(s.pitch, 0.5);
+  s = await load(0);
+  assert.equal(s.rate, 0.5);
+  s = await load(0.5);
+  assert.equal(s.rate, 0.5);
+  s = await load(2);
+  assert.equal(s.rate, 2);
+  s = await load(1.4);
+  assert.equal(s.rate, 1.4); assert.equal(s.pitch, 1.4);
+});
+
+test("loadSettings treats a non-finite stored speed or pitch as not set", async () => {
+  for (const v of [NaN, Infinity, -Infinity]) {
+    await new Promise((r) => Store.saveSettings({ rate: v, pitch: v }, r));
+    const s = await new Promise((r) => Store.loadSettings(r));
+    assert.equal(s.rate, null); assert.equal(s.pitch, null);
+  }
+});
+
+test("a stored settings value that is not an object is treated as empty and can be saved over", async () => {
+  for (const bad of ["oops", 42, true, [1, 2], null]) {
+    let stored = { settings: bad };
+    global.chrome = { storage: { local: {
+      get: (k, cb) => cb(JSON.parse(JSON.stringify(stored))),
+      set: (o, cb) => { stored = Object.assign({}, stored, JSON.parse(JSON.stringify(o))); cb(); },
+      remove: (k, cb) => cb()
+    } } };
+    try {
+      const s0 = await new Promise((r) => Store.loadSettings(r));
+      assert.equal(s0.rate, null);
+      await new Promise((r) => Store.saveSettings({ rate: 1.25 }, r));
+      const s1 = await new Promise((r) => Store.loadSettings(r));
+      assert.equal(s1.rate, 1.25, "saved over " + JSON.stringify(bad));
+    } finally { delete global.chrome; }
+  }
+});
