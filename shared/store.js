@@ -11,6 +11,18 @@
   else root.RAStore = factory();
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
+  // Speed and pitch sliders run 0.5 to 2. A stored value outside that (hand-edited or from an older
+  // build) or not a finite number is clamped on load, so the label and the engine agree with the slider.
+  function sliderValue(v) {
+    if (typeof v !== "number" || !isFinite(v)) return null;
+    return Math.max(0.5, Math.min(2, v));
+  }
+
+  // A stored "settings" that is not a plain object (a string, number, array or null left by
+  // another build or a damaged profile) is treated as empty, so saving still works.
+  function plainSettings(v) {
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  }
 
   var MAX_POSITIONS = 50;
   var MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
@@ -77,10 +89,10 @@
     fileKey: fileKey,
     loadSettings: function (cb) {
       getArea(["settings"], function (r) {
-        var s = r.settings || {};
+        var s = plainSettings(r.settings);
         cb({
-          rate: typeof s.rate === "number" ? s.rate : null,
-          pitch: typeof s.pitch === "number" ? s.pitch : null,
+          rate: sliderValue(s.rate),
+          pitch: sliderValue(s.pitch),
           voiceURI: typeof s.voiceURI === "string" ? s.voiceURI : null,
           onlineOptIn: s.onlineOptIn === true,
           lang: LANG_MODES.indexOf(s.lang) >= 0 ? s.lang : null,
@@ -90,7 +102,7 @@
     },
     saveSettings: function (settings, cb) {
       getArea(["settings"], function (r) {
-        var s = r.settings || {};
+        var s = plainSettings(r.settings);
         if (typeof settings.rate === "number") s.rate = settings.rate;
         if (typeof settings.pitch === "number") s.pitch = settings.pitch;
         // Keys that are present are applied, including explicit clears: a

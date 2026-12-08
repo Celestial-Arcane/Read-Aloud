@@ -349,3 +349,52 @@ test("splitIntoSentences: very long words without spaces stay fast", () => {
     assert.ok(Date.now() - t0 < 1500, "took " + (Date.now() - t0) + " ms for a " + t.length + "-char input");
   }
 });
+
+test("splitIntoSentences: a note mark right after the end punctuation stays with its sentence", () => {
+  const S = (t) => RAText.splitIntoSentences(t);
+  assert.deepEqual(S("See the source.[1] The next point follows."), ["See the source.[1]", "The next point follows."]);
+  assert.deepEqual(S("He left.[12] She stayed."), ["He left.[12]", "She stayed."]);
+  assert.deepEqual(S("It works.(1) Then it stopped."), ["It works.(1)", "Then it stopped."]);
+  assert.deepEqual(S("Is it so?[2] Yes."), ["Is it so?[2]", "Yes."]);
+  assert.deepEqual(S("A.[1][2] Next."), ["A.[1][2]", "Next."]);
+  assert.deepEqual(S("Done.\u00B9 Next one."), ["Done.\u00B9", "Next one."]);
+  assert.deepEqual(S("It is item (1) in the list. Then more."), ["It is item (1) in the list.", "Then more."]);
+  assert.deepEqual(S("See [1] for details. Then go."), ["See [1] for details.", "Then go."]);
+});
+
+test("splitColumns: a flyer with 2 or 3 long lines per column is split; short-cell tables and single columns are not", () => {
+  const L = (x, y, n) => ({ str: "w".repeat(n), transform: [1, 0, 0, 1, x, y] });
+  for (const rows of [2, 3]) {
+    const items = [];
+    for (let r = 0; r < rows; r++) { items.push(L(30, 720 - r * 48, 50)); items.push(L(305, 720 - r * 48, 50)); }
+    const cols = RAText.splitColumns(items);
+    assert.equal(cols.length, 2, rows + " rows");
+    assert.ok(cols[0].every((i) => i.transform[4] === 30) && cols[1].every((i) => i.transform[4] === 305));
+  }
+  // table cells (short text) at the same positions
+  const table = []; for (let r = 0; r < 3; r++) { table.push(L(30, 720 - r * 20, 8)); table.push(L(305, 720 - r * 20, 6)); }
+  assert.equal(RAText.splitColumns(table).length, 1, "short cells");
+  // long lines whose left edges differ (not text columns)
+  const ragged = []; for (let r = 0; r < 3; r++) { ragged.push(L(30 + r * 20, 720 - r * 20, 50)); ragged.push(L(305, 720 - r * 20, 50)); }
+  assert.equal(RAText.splitColumns(ragged).length, 1, "ragged left edges");
+  // one column of long lines
+  const one = []; for (let r = 0; r < 6; r++) one.push(L(30, 720 - r * 20, 60));
+  assert.equal(RAText.splitColumns(one).length, 1, "single column");
+  // one long line per side is too little
+  assert.equal(RAText.splitColumns([L(30, 720, 50), L(305, 720, 50), L(30, 700, 50)]).length, 1, "three items");
+});
+
+test("emoji after sentence-final punctuation stays with the sentence before", () => {
+  const S = (t) => RAText.splitIntoSentences(t);
+  assert.deepEqual(S("We won! 🎉 Next we dance."), ["We won! 🎉", "Next we dance."]);
+  assert.deepEqual(S("Great! 👍🏽 Next."), ["Great! 👍🏽", "Next."]);
+  assert.deepEqual(S("Hello 🎉 world. Next."), ["Hello 🎉 world.", "Next."]);
+  const big = "Yes! " + "🎉".repeat(50000) + " Next.";
+  const t0 = Date.now(); S(big); assert.ok(Date.now() - t0 < 2000);
+  assert.deepEqual(S("Done. © 2026 Acme. Next."), ["Done.", "© 2026 Acme.", "Next."]);
+  assert.deepEqual(S("Step 1. ✔ Done."), ["Step 1.", "✔ Done."]);
+  assert.deepEqual(S("Total: 5. ™ Next."), ["Total: 5.", "™ Next."]);
+  // A ZWJ chain that stops at a lone surrogate (no space after it) must not make the emoji matcher backtrack without limit.
+  const zwj = "A. " + "\u{1F468}\u200D".repeat(26) + "\ud83d B.";
+  const t1 = Date.now(); S(zwj); assert.ok(Date.now() - t1 < 2000, "zwj chain took " + (Date.now() - t1) + " ms");
+});

@@ -5,7 +5,7 @@
  * page as markup and nothing leaves the device. */
 (function (root) {
   "use strict";
-  var DROP = "script,style,noscript,template,iframe,frame,frameset,object,embed,applet,svg,math,canvas,audio,video,head,title,meta,link,base,select,option,datalist,textarea,input,button,form,nav,aside,footer,dialog,[hidden],[aria-hidden='true']";
+  var DROP = "rt,rp,script,style,noscript,template,iframe,frame,frameset,object,embed,applet,svg,math,canvas,audio,video,head,title,meta,link,base,select,option,datalist,textarea,input,button,form,nav,aside,footer,dialog,[hidden],[aria-hidden='true']";
   var BLOCK = "address,article,blockquote,br,dd,div,dl,dt,figcaption,figure,h1,h2,h3,h4,h5,h6,hr,li,main,ol,p,pre,section,table,tr,td,th,ul,header,caption,summary,details";
 
   // Whole class tokens only (not substrings): "comment-list" is boilerplate, "commentary" or "shareholder-letter" are not.

@@ -643,7 +643,12 @@ async function handleFile(file) {
   // A file that cannot be read is refused before anything is reset: the current document, playback and
   // any scan in progress stay exactly as they were.
   const refused = await checkFile(file);
-  if (refused) { showFileMsg(refused, "error"); return; }
+  if (refused) {
+    showFileMsg(refused, "error");
+    // With no document loaded, an older "Could not read" line would contradict this message; with one loaded, its status line is still true.
+    if (!sentences.length && !/^Loading /.test(progressEl.textContent)) setFileStatus("", "");
+    return;
+  }
   showFileMsg("", "");
   fileNote = "";
   const token = ++loadToken;
@@ -957,9 +962,17 @@ RAStore.loadSettings((s) => {
   populateVoices();
 });
 
-engine.on("state", updateProgress);
+engine.on("state", (st) => {
+  updateProgress(st);
+  // Pausing saves the exact sentence now (the 1.5 s throttle would keep an older one).
+  if (st.state === "paused" && currentFileKey && sentences.length) { lastPosSave = Date.now(); RAStore.savePosition(currentFileKey, st.index); }
+});
 engine.on("progress", updateProgress);
-engine.on("end", updateProgress);
+engine.on("end", (st) => {
+  updateProgress(st);
+  // Read to the end: a reload starts from the top again, not from the last sentence.
+  if (currentFileKey && sentences.length) RAStore.savePosition(currentFileKey, 0);
+});
 engine.on("error", (e) => {
   lastSpeechError = e.error || "unknown";
   const cur = voiceChoice().voice;
