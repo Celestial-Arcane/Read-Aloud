@@ -1,0 +1,24 @@
+/* A refused file clears an older "Could not read" line from the progress line when no document is loaded (Chromium, mock speech). */
+const fs=require("node:fs"),os=require("node:os"),path=require("node:path");
+const puppeteer=require(process.env.RA_PUPPETEER_CORE||"puppeteer-core");
+const EXT=path.resolve(__dirname,".."),CHROME=process.env.RA_CHROME;const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const MOCK=fs.readFileSync(path.join(__dirname,"fixtures/mock-speech.js"),"utf8");
+let fail=0;const chk=(c,m)=>{console.log(c?"  ok:":"  FAIL:",m);if(!c)fail++;};
+(async()=>{const dst=fs.mkdtempSync("/tmp/ra-rj-ext-");for(const i of ["shared","content","popup","reader","icons","vendor","piper","test","manifest.json"])fs.cpSync(path.join(EXT,i),path.join(dst,i),{recursive:true});
+ const txt=path.join(os.tmpdir(),"ra-rj-doc.txt");fs.writeFileSync(txt,"One sentence here. Two sentence here. Three sentence here. Four sentence here. Five sentence here. Six sentence here.");
+ const b=await puppeteer.launch({executablePath:CHROME,headless:"new",args:["--no-sandbox","--disable-gpu","--disable-features=DisableLoadExtensionCommandLineSwitch","--load-extension="+dst,"--disable-extensions-except="+dst,"--user-data-dir="+fs.mkdtempSync(path.join(os.tmpdir(),"ra-rj-p-"))]});
+ const sw=await b.waitForTarget(t=>t.type()==="service_worker",{timeout:15000});const id=new URL(sw.url()).host;
+ const open=async()=>{const p=await b.newPage();await p.evaluateOnNewDocument(MOCK);await p.goto(`chrome-extension://${id}/reader/reader.html`);await sleep(600);return p;};
+ const status=(p)=>p.evaluate(()=>document.getElementById("progress").textContent);
+ const bad=path.join(os.tmpdir(),"ra-rej-bad.pdf");fs.writeFileSync(bad,"%PDF-1.4 this is not a real pdf");
+ const bin=path.join(os.tmpdir(),"ra-rej-bin.bin");fs.writeFileSync(bin,Buffer.from([0,1,2,3,4,5]));
+ const msg=(p)=>p.evaluate(()=>{const m=document.getElementById("file-msg")||document.querySelector("[role=alert]");return m&&!m.hidden?m.textContent:""});
+ let p=await open();
+ await (await p.$("#file-input")).uploadFile(bad);
+ await p.waitForFunction(()=>/Could not read/.test(document.getElementById("progress").textContent),{timeout:15000});
+ await (await p.$("#file-input")).uploadFile(bin);await sleep(800);
+ const s1=await status(p),m1=await msg(p);
+ chk(/cannot be read|not supported/.test(m1),"rejection message shown ("+m1.slice(0,60)+")");
+ chk(!/Could not read/.test(s1),"older error is cleared from the progress line when nothing is loaded (progress: "+JSON.stringify(s1)+")");
+ await p.close();
+ await b.close();console.log(fail?"REJECT FAIL":"REJECT PASS");process.exit(fail?1:0);})().catch(e=>{console.log("FAIL",e);process.exit(1)});
