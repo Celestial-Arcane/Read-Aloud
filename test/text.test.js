@@ -277,3 +277,75 @@ test("lineFromItems: a Latin item with leading punctuation in a visual Arabic li
   const items = strs.map((str, i) => ({ str, transform: [1, 0, 0, 1, 10 + i * 30, 700] }));
   assert.equal(RAText.lineFromItems(items), "\u062d\u062fPDF.".replace("\u062f", "\u062f"));
 });
+
+test("continuesAcrossPages: joins a sentence cut by a page break, only when the cut is clear", () => {
+  assert.equal(RAText.continuesAcrossPages("and approved the", "new plan without changes."), true);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "\u0627\u0644\u062E\u0637\u0629 \u0627\u0644\u062C\u062F\u064A\u062F\u0629."), true);
+  assert.equal(RAText.continuesAcrossPages("The page ends here.", "new text"), false);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "New plan starts a sentence."), false);
+  assert.equal(RAText.continuesAcrossPages("Is this the end?", "new text"), false);
+  assert.equal(RAText.continuesAcrossPages("\u0647\u0630\u0627 \u0646\u0635 \u061F", "\u062B\u0645 \u0646\u0635"), false);
+  assert.equal(RAText.continuesAcrossPages("12", "new text"), false);
+  assert.equal(RAText.continuesAcrossPages("Page 12", "new text"), false);
+  assert.equal(RAText.continuesAcrossPages("3 of 10", "new text"), false);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "12. Next item"), false);
+  assert.equal(RAText.continuesAcrossPages("\u0635\u0641\u062D\u0629 \u0661", "\u062B\u0645 \u0646\u0635"), false);
+  assert.equal(RAText.continuesAcrossPages("\u0661\u0662", "\u062B\u0645 \u0646\u0635"), false);
+  assert.equal(RAText.continuesAcrossPages("\u0635\u0641\u062D\u0629 \u06F3", "\u062B\u0645 \u0646\u0635"), false);
+  assert.equal(RAText.continuesAcrossPages("\u0661 / \u0661\u0660", "\u062B\u0645 \u0646\u0635"), false);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "\u0635\u0641\u062D\u0629 \u0662"), false);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "\u0662"), false);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "page 2"), false);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "2 / 10"), false);
+  assert.equal(RAText.continuesAcrossPages("and approved the", "page two continues the plan"), true);
+  assert.equal(RAText.continuesAcrossPages("", "new text"), false);
+  assert.equal(RAText.continuesAcrossPages("and the", ""), false);
+});
+
+test("splitIntoSentences: a sentence-final abbreviation ends the sentence when a new sentence follows", () => {
+  const S = (t) => RAText.splitIntoSentences(t);
+  assert.deepEqual(S("We bought apples, pears, etc. The next day we left."), ["We bought apples, pears, etc.", "The next day we left."]);
+  assert.deepEqual(S("He lives on Main St. She works there."), ["He lives on Main St.", "She works there."]);
+  assert.deepEqual(S("It happened in Dec. The weather was cold."), ["It happened in Dec.", "The weather was cold."]);
+  assert.deepEqual(S("Paris, Lyon, etc. Ensuite nous sommes partis."), ["Paris, Lyon, etc.", "Ensuite nous sommes partis."]);
+});
+
+test("splitIntoSentences: abbreviations, initials, decimals and versions inside a sentence stay whole", () => {
+  const S = (t) => RAText.splitIntoSentences(t);
+  assert.deepEqual(S("Bring pens, paper, etc. and a lamp."), ["Bring pens, paper, etc. and a lamp."]);
+  assert.deepEqual(S("She asked for fruit, nuts, etc. but got none."), ["She asked for fruit, nuts, etc. but got none."]);
+  assert.deepEqual(S("Dr. Smith arrived. He sat down."), ["Dr. Smith arrived.", "He sat down."]);
+  assert.deepEqual(S("J. R. Tolkien wrote books. They sold well."), ["J. R. Tolkien wrote books.", "They sold well."]);
+  assert.deepEqual(S("Pi is 3.14 and v1.0.40 shipped. Next one follows."), ["Pi is 3.14 and v1.0.40 shipped.", "Next one follows."]);
+  assert.deepEqual(S("Call room No. 5 today. Then go."), ["Call room No. 5 today.", "Then go."]);
+  assert.deepEqual(S("We met on Dec. 5 at noon. It rained."), ["We met on Dec. 5 at noon.", "It rained."]);
+  assert.deepEqual(S("They visited St. Louis last year. It was fun."), ["They visited St. Louis last year.", "It was fun."]);
+  assert.deepEqual(S("Tom met Mr. Lee. They talked."), ["Tom met Mr. Lee.", "They talked."]);
+  assert.deepEqual(S("See Fig. 3 for details. It is clear."), ["See Fig. 3 for details.", "It is clear."]);
+  assert.deepEqual(S("ذهب د. أحمد إلى السوق. ثم عاد."), ["ذهب د. أحمد إلى السوق.", "ثم عاد."]);
+});
+
+test("splitIntoSentences: ? and ! inside a web address do not split it", () => {
+  const S = (t) => RAText.splitIntoSentences(t);
+  assert.deepEqual(S("Visit https://example.com/page?id=5&x=2 now. Then rest."), ["Visit https://example.com/page?id=5&x=2 now.", "Then rest."]);
+  assert.deepEqual(S("Did you open https://example.com/a?b=1? Then say so."), ["Did you open https://example.com/a?b=1?", "Then say so."]);
+  assert.deepEqual(S("Go to www.example.org/x!y now. Done."), ["Go to www.example.org/x!y now.", "Done."]);
+});
+
+test("splitIntoSentences: ?, ! and the Arabic question mark inside any web address do not split it", () => {
+  const S = (t) => RAText.splitIntoSentences(t);
+  assert.deepEqual(S("Open example.com/search?q=cats now. Then rest."), ["Open example.com/search?q=cats now.", "Then rest."]);
+  assert.deepEqual(S("Open shop.example.co.uk/a?b=1&c=2 today. Done."), ["Open shop.example.co.uk/a?b=1&c=2 today.", "Done."]);
+  assert.deepEqual(S("Open https://example.com/a\u061Fb=1 now. Then rest."), ["Open https://example.com/a\u061Fb=1 now.", "Then rest."]);
+  assert.deepEqual(S("Is it ready? Yes it is. Really? Sure."), ["Is it ready?", "Yes it is.", "Really?", "Sure."]);
+  assert.deepEqual(S("\u0647\u0644 \u062A\u0645? \u0646\u0639\u0645."), ["\u0647\u0644 \u062A\u0645?", "\u0646\u0639\u0645."]);
+});
+
+test("splitIntoSentences: very long words without spaces stay fast", () => {
+  const cases = ["a.".repeat(10000), "x/".repeat(10000), "http://a.b/c" + "?".repeat(20000), "www.a.b/" + "?.".repeat(10000), "a.b?".repeat(5000), "!".repeat(20000) + ".a"];
+  for (const t of cases) {
+    const t0 = Date.now();
+    RAText.splitIntoSentences(t);
+    assert.ok(Date.now() - t0 < 1500, "took " + (Date.now() - t0) + " ms for a " + t.length + "-char input");
+  }
+});
