@@ -17,7 +17,8 @@
   var sentenceEls = []; // sentence index -> source block element
   var highlightedEl = null;
 
-  function getSelectionText() {
+  function getSelectionText() { return withRubyHidden(getSelectionTextRaw); }
+  function getSelectionTextRaw() {
     var sel = window.getSelection();
     return sel ? String(sel.toString()) : "";
   }
@@ -211,7 +212,17 @@
     return out;
   }
 
-  function extractPageText(ignoreSelection) {
+  // Ruby glosses (rt/rp) are hidden while the text is read, so "漢(かん)字(じ)" becomes "漢字". The style is removed in the same tick, before any paint.
+  function withRubyHidden(fn) {
+    var hide = document.createElement("style");
+    hide.textContent = "rt,rp{display:none !important}";
+    (document.head || document.documentElement).appendChild(hide);
+    try { return fn(); } finally { if (hide.parentNode) hide.parentNode.removeChild(hide); }
+  }
+
+  function extractPageText(ignoreSelection) { return withRubyHidden(function () { return extractPageTextRaw(ignoreSelection); }); }
+
+  function extractPageTextRaw(ignoreSelection) {
     var selected = ignoreSelection ? "" : getSelectionText();
     if (selected && selected.trim().length > 2) { readBlocks = []; return selected; }
 
@@ -468,7 +479,8 @@
   }
 
   // Map each sentence to the first block (in reading order) containing it.
-  function mapSentencesToBlocks(sentences) {
+  function mapSentencesToBlocks(sentences) { withRubyHidden(function () { mapSentencesToBlocksRaw(sentences); }); }
+  function mapSentencesToBlocksRaw(sentences) {
     sentenceEls = [];
     if (!readBlocks.length) return;
     var norm = function (t) { return String(t).replace(/\s+/g, " ").trim(); };
@@ -779,7 +791,14 @@
     setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 6000);
   }
 
-  function textFromPoint() {
+  function rangeTextNoRuby(r) {
+    var frag = r.cloneContents(), gl = frag.querySelectorAll ? frag.querySelectorAll("rt,rp") : [];
+    for (var i = 0; i < gl.length; i++) if (gl[i].parentNode) gl[i].parentNode.removeChild(gl[i]);
+    return frag.textContent || "";
+  }
+
+  function textFromPoint() { return withRubyHidden(textFromPointRaw); }
+  function textFromPointRaw() {
     var rc = window.__readAloudRC && window.__readAloudRC.get();
     if (!rc || !rc.node || !rc.node.isConnected) return { error: "no-point" };
     extractPageText(true); // sets readBlocks (empty when no article container was found)
@@ -794,7 +813,8 @@
     var r = document.createRange();
     if (blocks[k].isRun) r.setStartBefore(blocks[k].nodes[0]); else r.selectNodeContents(blocks[k]);
     r.setEnd(rc.node, rc.offset);
-    var off = blocks[k].isRun ? r.toString().replace(/\s+/g, " ").replace(/^\s+/, "").length : r.toString().length;
+    var before = rangeTextNoRuby(r); // rt/rp are not in the read text, so they do not count toward the offset
+    var off = blocks[k].isRun ? before.replace(/\s+/g, " ").replace(/^\s+/, "").length : before.length;
     var own = (blocks[k].innerText || "").replace(/^\s+/, "");
     var start = window.RAText.wordStartAt(own, off);
     var parts = [];
