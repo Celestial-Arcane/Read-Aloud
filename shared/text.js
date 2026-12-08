@@ -157,12 +157,40 @@
   // before it (He said "Stop." / « Bonjour. »).
   var MARKS_ONLY = /^[.,;:!?\u2026\u061F\u060C]+$/;
   var CLOSER_START = /^[»"'”’)\]]+/;
+  // Emoji standing alone after the end punctuation ("We won! 🎉 Next.") close the sentence before.
+  var EMOJI_START = /^(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|\p{Regional_Indicator})[\p{Extended_Pictographic}\p{Regional_Indicator}\u200D\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}]*(?=\s|$)/u;
+
+  // A note mark right after the end punctuation ("source.[1] The next point") belongs to the
+  // sentence before it: the segmenter breaks inside it, so move the mark back.
+  function mergeNoteMarks(pieces) {
+    var out = [];
+    for (var i = 0; i < pieces.length; i++) {
+      var piece = pieces[i];
+      var sup = out.length && /[.!?\u2026\u061F]$/.test(out[out.length - 1]) && piece.match(/^[\u00B9\u00B2\u00B3\u2070-\u2079]+/);
+      if (sup) {
+        out[out.length - 1] += sup[0];
+        piece = piece.slice(sup[0].length).replace(/^\s+/, "");
+        if (!piece) continue;
+      }
+      if (out.length && /[.!?\u2026\u061F][\[(]$/.test(out[out.length - 1])) {
+        var m = piece.match(/^\d{1,3}[\])](?:\[\d{1,3}\])*/);
+        if (m) {
+          out[out.length - 1] += m[0];
+          piece = piece.slice(m[0].length).replace(/^\s+/, "");
+          if (!piece) continue;
+        }
+      }
+      out.push(piece);
+    }
+    return out;
+  }
 
   function mergeClosers(pieces) {
     var out = [];
     for (var i = 0; i < pieces.length; i++) {
       var piece = pieces[i];
       var m = piece.match(CLOSER_START);
+      if (!m && out.length && /[.!?\u2026\u061F][\"'\u201D\u2019\u00BB)\]]*\s*$/.test(out[out.length - 1])) m = piece.match(EMOJI_START);
       if (out.length && m) {
         out[out.length - 1] += m[0];
         piece = piece.slice(m[0].length);
@@ -179,7 +207,7 @@
     var raw = [];
     var it = seg.segment(par)[Symbol.iterator]();
     for (var r = it.next(); !r.done; r = it.next()) raw.push(r.value.segment);
-    return mergeClosers(raw);
+    return mergeNoteMarks(mergeClosers(raw));
   }
 
   /*
@@ -204,7 +232,7 @@
       if (!segs) {
         // Regex fallback. Split after sentence punctuation, including when a
         // closing quote follows it. Parentheses are deliberately excluded.
-        segs = mergeClosers(par.split(new RegExp("(?<=[.!?…؟][\"'”’»]*\\s+)(?=[^\\s\\p{Ll}])", "u")));
+        segs = mergeNoteMarks(mergeClosers(par.split(new RegExp("(?<=[.!?…؟][\"'”’»]*\\s+)(?=[^\\s\\p{Ll}])", "u"))));
       }
       for (var k = 0; k < segs.length; k++) pieces.push(segs[k]);
     }
@@ -306,7 +334,8 @@
       var it = items[i];
       if (it && it.transform && it.str && it.str.trim()) positioned.push(it.transform[4]);
     }
-    if (positioned.length < 8) return [items];
+    if (positioned.length < 4) return [items];
+    var small = positioned.length < 8; // flyers and title pages: 2 to 3 long lines per column
     var sorted = positioned.slice().sort(function (a, b) { return a - b; });
     var best = 0, gutter = 0;
     for (var j = 1; j < sorted.length; j++) {
@@ -324,7 +353,20 @@
     }
     var leftText = left.filter(function (i) { return i.str && i.str.trim(); }).length;
     var rightText = right.filter(function (i) { return i.str && i.str.trim(); }).length;
-    if (leftText < 4 || rightText < 4) return [items];
+    if (small) {
+      // Few lines are split only when they look like text columns: every line long, each column's lines starting at the same x.
+      if (leftText < 2 || rightText < 2) return [items];
+      var lo = [1e9, -1e9, 1e9, -1e9];
+      for (var q = 0; q < items.length; q++) {
+        var qi = items[q];
+        if (!qi || !qi.str || !qi.str.trim() || !qi.transform) continue;
+        if (qi.str.trim().length < 30) return [items];
+        var qx = qi.transform[4], side = qx >= gutter ? 2 : 0;
+        if (qx < lo[side]) lo[side] = qx;
+        if (qx > lo[side + 1]) lo[side + 1] = qx;
+      }
+      if (lo[1] - lo[0] > 6 || lo[3] - lo[2] > 6) return [items];
+    } else if (leftText < 4 || rightText < 4) return [items];
     // A right-to-left page (Arabic, Hebrew) is read from the right-hand column first.
     var rtl = 0, ltr = 0;
     for (var m = 0; m < items.length; m++) {
