@@ -57,13 +57,40 @@
 
   var PROTECT = "\uE000";
   var PARA = "\uE001";
+  var PROTECT_Q = "\uE002"; // "?" inside a web address
+  var PROTECT_X = "\uE003"; // "!" inside a web address
+  var PROTECT_A = "\uE004"; // Arabic question mark inside a web address
+  // Abbreviations that can also end a sentence ("... pears, etc. The next day"): the period is
+  // protected only when the next word does not look like the start of a new sentence.
+  // etc: any capital letter after it starts a new sentence. The others: only a common
+  // sentence-opening word does, so "St. Louis", "Dec. 5" and "Jr. Smith" stay whole.
+  var ENDABLE_ANY_CAPITAL = ["etc"];
+  var ENDABLE_STARTERS = ["St", "Ste", "Sr", "Jr", "No", "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"];
+  var SENTENCE_STARTERS = "The|A|An|I|He|She|It|We|You|They|This|That|These|Those|There|Then|Here|In|On|At|After|Before|When|While|If|But|And|So|My|Our|His|Her|Its|Their|Your|Today|Yesterday|Tomorrow|However|Also|Now|Next|Some|Many|Most|All|Each|Every|Le|La|Les|Un|Une|Il|Elle|Nous|Vous|Ils|Elles|Je|Mais|Puis|Ensuite|Dans|Pour|Ce|Cette|Ces";
 
   // Mark periods that must not end a sentence (abbreviations, decimals,
   // initials). Used by both the Segmenter path and the regex fallback.
   function protectNonBoundaries(clean) {
+    // Web addresses: "?", "!" and the Arabic question mark inside one are part of it, not a sentence
+    // end. Each space-free word is looked at once (no nested scans, so long words stay fast).
+    clean = clean.replace(/\S+/g, function (w) {
+      if (w.indexOf("?") < 0 && w.indexOf("!") < 0 && w.indexOf("\u061F") < 0) return w;
+      var hasScheme = /^(?:[(\["'\u201C\u2018]*)(?:https?:\/\/|www\.)/i.test(w);
+      if (!hasScheme && w.indexOf(".") < 0 && w.indexOf("/") < 0) return w;
+      // Trailing sentence punctuation stays outside the address.
+      var end = w.length;
+      while (end > 0 && ".,;:!?)]'\u201D\u2019\u061F".indexOf(w.charAt(end - 1)) >= 0) end--;
+      var core = w.slice(0, end), tail = w.slice(end);
+      if (hasScheme) return core.replace(/\?/g, PROTECT_Q).replace(/!/g, PROTECT_X).replace(/\u061F/g, PROTECT_A) + tail;
+      // No scheme (example.com/a?b=1): only a mark glued to the next character counts.
+      return core.replace(/\?(?=[A-Za-z0-9%&=_-])/g, PROTECT_Q).replace(/!(?=[A-Za-z0-9%&=_-])/g, PROTECT_X).replace(/\u061F(?=[A-Za-z0-9%&=_-])/g, PROTECT_A) + tail;
+    });
     ABBREVIATIONS.forEach(function (abbr) {
       var esc = abbr.replace(/\./g, "\\.");
-      var re = new RegExp("(^|[^\\p{L}\\p{N}])" + esc + "\\.", "gu");
+      var after = "";
+      if (ENDABLE_ANY_CAPITAL.indexOf(abbr) >= 0) after = "(?!\\s+\\p{Lu})";
+      else if (ENDABLE_STARTERS.indexOf(abbr) >= 0) after = "(?!\\s+(?:" + SENTENCE_STARTERS + ")(?![\\p{L}\\p{N}]))";
+      var re = new RegExp("(^|[^\\p{L}\\p{N}])" + esc + "\\." + after, "gu");
       clean = clean.replace(re, function (m, pre) { return pre + abbr + PROTECT; });
     });
     ARABIC_TITLES.forEach(function (t) {
@@ -184,7 +211,7 @@
     var sentences = [];
     var carry = "";
     for (var i = 0; i < pieces.length; i++) {
-      var s = pieces[i].split(PROTECT).join(".").trim();
+      var s = pieces[i].split(PROTECT).join(".").split(PROTECT_Q).join("?").split(PROTECT_X).join("!").split(PROTECT_A).join("\u061F").trim();
       if (s.length === 0) continue;
       // A segment of only sentence marks (a stray "." ahead of an RTL line)
       // is not a sentence: keep it with the sentence that follows.
@@ -322,6 +349,20 @@
    * (whole-line reversal would corrupt them); they pass through with a
    * console.debug note instead.
    */
+  // True when the last line of one PDF page and the first line of the next are one sentence
+  // cut by the page break: the last line has no end punctuation (and is not a bare page number)
+  // and the next line starts with a lowercase letter or a letter of a script without capitals.
+  function continuesAcrossPages(prev, next) {
+    prev = (prev || "").trim(); next = (next || "").trim();
+    if (!prev || !next) return false;
+    if (!/\p{L}/u.test(prev)) return false;
+    // A page number ("12", "Page 3", "3 of 10") at the end of the page or at the top of the next one: never join through it.
+    const pn = /^\W*(?:page|p\.|pg\.?|seite|p\u00E1gina|\u0635\u0641\u062D\u0629)?\s*\p{Nd}+(?:\s*(?:of|\/|de|von)\s*\p{Nd}+)?\W*$/iu;
+    if (pn.test(prev) || pn.test(next)) return false;
+    if (/[.!?\u2026:;\u061F\u06D4\u061B\u3002\uFF01\uFF1F"'\u201C\u201D\u2018\u2019)\]\u00BB]$/.test(prev)) return false;
+    const c = next.match(/^[\s"'\u201C\u2018(\[\u00AB]*(\p{L})/u);
+    return !!c && c[1] === c[1].toLowerCase();
+  }
   function fixVisualOrderRtl(text) {
     var lines = String(text).split("\n");
     for (var i = 0; i < lines.length; i++) {
@@ -553,6 +594,7 @@
     splitColumns: splitColumns,
     splitOnScriptSwitch: splitOnScriptSwitch,
     fixVisualOrderRtl: fixVisualOrderRtl,
+    continuesAcrossPages: continuesAcrossPages,
     lineFromItems: lineFromItems,
     normalizeWhitespace: normalizeWhitespace,
     normalizeExtractedText: normalizeExtractedText,
