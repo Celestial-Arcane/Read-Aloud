@@ -328,11 +328,22 @@
     return out.join("\n");
   }
 
+  function continuesGlyph(a, b) {
+    // b starts exactly where a ends, and one of the two is a short Latin run (a ligature glyph such as "fi"), with or without the word's tail after it.
+    if (!a || !a.str || !b.str || !touchesNext(a, b)) return false;
+    var short = /^[A-Za-z\u00C0-\u024F\uFB00-\uFB06]{1,3}[.,;:!?]?$/;
+    var letter = /[A-Za-z\u00C0-\u024F\uFB00-\uFB06]$/;
+    return (short.test(b.str) && letter.test(a.str)) || (short.test(a.str) && /^[A-Za-z\u00C0-\u024F]/.test(b.str));
+  }
   function splitColumns(items) {
-    var positioned = [];
+    var positioned = [], prevP = null;
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
-      if (it && it.transform && it.str && it.str.trim()) positioned.push(it.transform[4]);
+      if (it && it.transform && it.str && it.str.trim()) {
+        // A short run glued to the previous one on the same line (a ligature glyph) is not the start of a column.
+        if (!continuesGlyph(prevP, it)) positioned.push(it.transform[4]);
+        prevP = it;
+      }
     }
     if (positioned.length < 4) return [items];
     var small = positioned.length < 8; // flyers and title pages: 2 to 3 long lines per column
@@ -345,10 +356,15 @@
     var span = sorted[sorted.length - 1] - sorted[0];
     var center = (gutter - sorted[0]) / (span || 1);
     if (best < 40 || center < 0.2 || center > 0.8) return [items];
-    var left = [], right = [];
+    var left = [], right = [], prevSide = null, prevK = null;
     for (var k = 0; k < items.length; k++) {
       var item = items[k];
-      if (item && item.transform && item.transform[4] >= gutter) right.push(item);
+      var isRight = !!(item && item.transform && item.transform[4] >= gutter);
+      if (item && item.transform && item.str && item.str.trim()) {
+        if (prevK && continuesGlyph(prevK, item)) isRight = prevSide;
+        prevSide = isRight; prevK = item;
+      }
+      if (isRight) right.push(item);
       else left.push(item);
     }
     var leftText = left.filter(function (i) { return i.str && i.str.trim(); }).length;
@@ -366,7 +382,28 @@
         if (qx > lo[side + 1]) lo[side + 1] = qx;
       }
       if (lo[1] - lo[0] > 6 || lo[3] - lo[2] > 6) return [items];
-    } else if (leftText < 4 || rightText < 4) return [items];
+    } else {
+      if (leftText < 4 || rightText < 4) return [items];
+      // A table is not a text column: its rows start items at three or more x positions that many rows share. Two columns of text have two.
+      var starts = [], pv = null;
+      for (var w = 0; w < items.length; w++) {
+        var wi = items[w];
+        if (!wi || !wi.transform || !wi.str || !wi.str.trim()) continue;
+        var wfs = Math.abs(wi.transform[3]) || 10;
+        var cont = pv && pv.width > 0 && wi.width > 0 && Math.abs(pv.transform[5] - wi.transform[5]) < 0.5 * wfs && wi.transform[4] >= pv.transform[4] - 0.01 && wi.transform[4] - (pv.transform[4] + pv.width) <= 0.8 * wfs;
+        if (!cont) starts.push(wi.transform[4]);
+        pv = wi;
+      }
+      var xs = starts.sort(function (x, y) { return x - y; }), groups = [];
+      for (var z = 0; z < xs.length; z++) {
+        if (groups.length && xs[z] - groups[groups.length - 1].last <= 6) { groups[groups.length - 1].n++; groups[groups.length - 1].last = xs[z]; }
+        else groups.push({ n: 1, last: xs[z] });
+      }
+      var topN = 0, strong = 0;
+      for (var g = 0; g < groups.length; g++) if (groups[g].n > topN) topN = groups[g].n;
+      for (var g2 = 0; g2 < groups.length; g2++) if (groups[g2].n >= 0.5 * topN && groups[g2].n >= 4) strong++;
+      if (strong >= 3) return [items];
+    }
     // A right-to-left page (Arabic, Hebrew) is read from the right-hand column first.
     var rtl = 0, ltr = 0;
     for (var m = 0; m < items.length; m++) {
@@ -471,6 +508,96 @@
     return glyphs >= 2 && falling > 0 && falling >= rising;
   }
   /*
+   * Vocalized (tashkeel) Arabic PDFs: some producers (Chrome, LibreOffice)
+   * emit every vowel mark as its own zero-width item at a slightly different
+   * y, which splits lines and words. Fold each mark-only item into the letter
+   * item it sits on (the nearest neighbour in the stream whose x-range holds
+   * it) and drop it when none does. Zero-width space and NUL placeholder
+   * items are dropped. Other items are returned untouched.
+   */
+  var MARK_ONLY = /^[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED]+$/;
+  var EMPTY_ONLY = /^[\u0000\u200B\u200C\u200D\u2060\uFEFF]+$/;
+  var SPACE_BEFORE_MARK = /([\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF])[ \u00A0]+([\u064B-\u065F\u0670]+)(?=(.?))/g;
+  var MARKS_ANY = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]/g;
+  function foldMarks(items0) {
+    // A mark shown after a space inside one item belongs to the letter before the space; the space was the word break, so it moves behind the mark.
+    var items = items0, copied = false;
+    for (var q = 0; q < items0.length; q++) {
+      var st = items0[q] && items0[q].str;
+      if (st && st.indexOf("\u0649\u0644") >= 0 && !/[\u06AD\u06BE\u06C6-\u06C8\u06CC\u06D0\u06D5]/.test(st)) {
+        // The lam + alef maqsura ligature glyph (the end of \u0625\u0644\u0649, \u0639\u0644\u0649, \u0628\u0644\u0649) comes out with its two characters in visual order.
+        // Alef maqsura never sits inside a word in Arabic, so the pair is always this ligature; Uyghur, Persian and Kurdish letters keep the text as it is.
+        if (!copied) { items = items0.slice(); copied = true; }
+        st = st.replace(/\u0649\u0644/g, "\u0644\u0649");
+        items[q] = Object.assign({}, items0[q], { str: st });
+      }
+      if (st && st.length > 2 && SPACE_BEFORE_MARK.test(st)) {
+        SPACE_BEFORE_MARK.lastIndex = 0;
+        if (!copied) { items = items0.slice(); copied = true; }
+        items[q] = Object.assign({}, items0[q], { str: st.replace(SPACE_BEFORE_MARK, function (m, l, mk, nx) { return l + mk + (nx && !/\s/.test(nx) ? " " : ""); }) });
+      }
+      SPACE_BEFORE_MARK.lastIndex = 0;
+    }
+    var kind = [], marks = [], any = false, i;
+    for (i = 0; i < items.length; i++) {
+      var s = items[i] && items[i].str;
+      kind[i] = 0;
+      if (s && !(items[i].width > 0.5)) {
+        // zero-width carrier: marks and/or blank filler characters only
+        var core = s.replace(/[\s\u0000\u200B-\u200D\u2060\uFEFF]/g, "");
+        if (!core) kind[i] = 2;
+        else if (MARK_ONLY.test(core)) { kind[i] = 1; marks[i] = core; }
+      }
+      if (kind[i]) any = true;
+    }
+    // A blank item with width that is followed at once by a zero-width NUL item is the carrier of a
+    // mark (a shadda the font could not map), not a word space.
+    for (i = 0; i + 1 < items.length; i++) {
+      if (kind[i] || !items[i] || !items[i].str || items[i].str.trim() || !(items[i].width > 0.5)) continue;
+      var nx = items[i + 1];
+      if (nx && nx.str && nx.str.indexOf("\u0000") >= 0 && !(nx.width > 0.5) && kind[i + 1] === 2 && !nx.hasEOL) { kind[i] = 2; any = true; }
+    }
+    if (!any) return items;
+    var add = {}, eol = {};
+    for (i = 0; i < items.length; i++) {
+      if (!kind[i]) continue;
+      var it = items[i], owner = -1, near = -1;
+      for (var k = i - 1; k >= 0 && k >= i - 3 && near < 0; k--) if (!kind[k] && items[k] && items[k].str) near = k;
+      if (it.hasEOL && near >= 0) eol[near] = true;
+      if (kind[i] !== 1 || !it.transform) continue;
+      var x = it.transform[4], y = it.transform[5];
+      var cands = [near];
+      for (var n = i + 1; n < items.length && n <= i + 3; n++) if (!kind[n] && items[n] && items[n].str) { cands.push(n); break; }
+      // The glyph the mark sits over wins (previous item first on a tie: logical streams put a mark
+      // after its letter). Otherwise a mark just past the previous item belongs to it; the next item
+      // is taken only when it is a single glyph the mark almost touches.
+      var ds = [];
+      for (var c = 0; c < cands.length; c++) {
+        var j = cands[c], cj = j >= 0 ? items[j] : null;
+        if (!cj || !cj.transform || Math.abs(cj.transform[5] - y) >= 12) { ds.push(1e9); continue; }
+        var cx = cj.transform[4], cw = cj.width || 0;
+        ds.push(x < cx ? cx - x : x > cx + cw ? x - cx - cw : 0);
+      }
+      if (ds[0] === 0) owner = cands[0];
+      else if (ds.length > 1 && ds[1] === 0) owner = cands[1];
+      else if (ds[0] <= 4) owner = cands[0];
+      else if (ds.length > 1 && ds[1] <= 1 && items[cands[1]].str.replace(MARKS_ANY, "").length === 1) owner = cands[1];
+      if (owner >= 0) (add[owner] = add[owner] || []).push(marks[i]);
+    }
+    var out = [];
+    for (i = 0; i < items.length; i++) {
+      if (kind[i]) continue;
+      var o = items[i];
+      if (add[i] || (eol[i] && !o.hasEOL)) {
+        o = Object.assign({}, o, { str: o.str + (add[i] ? add[i].join("") : "") });
+        if (eol[i]) o.hasEOL = true;
+      }
+      out.push(o);
+    }
+    return out;
+  }
+
+  /*
    * Visual-order line made of positioned items (Chrome print-to-PDF and
    * similar): the items run left to right on the page, Arabic glyphs are
    * stored as presentation forms, and pdf.js has already put the characters
@@ -488,24 +615,88 @@
       // a Latin/digit item whose trailing punctuation was stored first: ".PDF" -> "PDF."
       var lead = /^(?=([.,;:!?]+))\1([^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*[A-Za-z0-9][^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*)$/.exec(t0);
       if (lead) t0 = lead[2] + lead[1];
+      // Digit groups separated by spaces ("154 675 622 212") run right to left on screen, so the item holds them in visual order.
+      if (/^\d+(?: \d+)+$/.test(t0)) t0 = t0.split(" ").reverse().join(" ");
       rev.push(t0);
     }
     var kind = rev.map(function (t) { return RTL_CHAR.test(t) ? "r" : LTR_CHAR.test(t) ? "l" : "n"; });
+    // Bidi mirroring: a bracket in a right-to-left line is drawn with its
+    // mirrored glyph, so the item carries the logical character at the
+    // mirrored position. Reversing the line therefore puts "(" and ")" at
+    // each other's ends ("(AI)" comes out ")AI(", "(note)" comes out
+    // ")note("). A bracket item swaps to its pair; brackets inside a longer
+    // item (a whole Latin run) are left alone.
+    var MIRROR = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{",
+      "\u00AB": "\u00BB", "\u00BB": "\u00AB", "\u2039": "\u203A", "\u203A": "\u2039" };
+    function mirrorBrackets(t) {
+      return t.length <= 2 && /^[()\[\]{}\u00AB\u00BB\u2039\u203A]+$/.test(t)
+        ? t.replace(/[()\[\]{}\u00AB\u00BB\u2039\u203A]/g, function (c) { return MIRROR[c] || c; })
+        : t;
+    }
     var out = [];
     var j = 0;
     while (j < rev.length) {
-      if (kind[j] !== "l") { out.push(rev[j]); j++; continue; }
+      if (kind[j] !== "l") { out.push(mirrorBrackets(rev[j])); j++; continue; }
       var end = j; // last LTR item of this run; neutrals between LTR items belong to it
       for (var k = j + 1; k < rev.length; k++) {
         if (kind[k] === "l") end = k;
         else if (kind[k] === "r") break;
       }
-      for (var m = end; m >= j; m--) out.push(rev[m]);
+      for (var m = end; m >= j; m--) out.push(mirrorBrackets(rev[m]));
       j = end + 1;
     }
-    var line = out.join("");
+    // Two different spaces can sit in front of a vowel mark here, and they mean opposite things:
+    //  - an item that already starts with a space before its marks (" \u064B") carries the WORD
+    //    BREAK, and the mark belongs to the letter before it, so the space moves behind the marks;
+    //  - an isolated shadda/vowel ligature (U+FC5E-FC63, U+FE70-FE7F) decomposes under NFKC to a
+    //    SPACE plus the marks, and that space is part of the glyph, so it is dropped.
+    var MARKS_RUN = "[\\u0610-\\u061A\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]";
+    var LEAD_SPACE_MARKS = new RegExp("^[ \\u00A0]+(" + MARKS_RUN + "+)");
+    var DECOMP_SPACE_MARKS = new RegExp("^[ \\u00A0]+(?=" + MARKS_RUN + ")");
+    var folded = [];
+    for (var fz = 0; fz < out.length; fz++) {
+      var t3 = out[fz];
+      if (t3.normalize) {
+        var hadSpace = LEAD_SPACE_MARKS.test(t3);
+        t3 = t3.normalize("NFKC");
+        if (hadSpace) t3 = t3.replace(LEAD_SPACE_MARKS, "$1 ").replace(/\s+/g, " ");
+        else t3 = t3.replace(DECOMP_SPACE_MARKS, "");
+      }
+      folded.push(t3);
+    }
+    var line = folded.join("");
     if (line.normalize) line = line.normalize("NFKC");
     return line.replace(/\s+/g, " ").trim();
+  }
+  var SCRIPT_RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+  function touchesNext(a, b) {
+    if (!a.transform || !b.transform || !a.width || !a.str || !b.str) return false;
+    if (/\s$/.test(a.str) || /^\s/.test(b.str)) return false;
+    if (/^[.!?\u061F\u2026]+$/.test(a.str)) return false; // a full stop that abuts the next item must stay a sentence end
+    if (SCRIPT_RTL.test(a.str) || SCRIPT_RTL.test(b.str)) return false;
+    if (Math.abs(a.transform[1]) > 0.01 || Math.abs(b.transform[1]) > 0.01) return false;
+    if (Math.abs(a.transform[5] - b.transform[5]) > 0.5 * (Math.abs(a.transform[3]) || 10)) return false;
+    var fs = Math.abs(a.transform[3]) || 10, gap = b.transform[4] - (a.transform[4] + a.width);
+    return gap > -0.15 * fs && gap < 0.04 * fs;
+  }
+  // A table row written in visual order: each cell is its own run of glyphs, and the cells follow each other in reading order.
+  // Split the row where the next item does not continue the previous one (a gap wider than 0.8 of the font size or a jump back), fix each cell on its own and join the cells with a space.
+  function visualCells(items) {
+    var cells = [], cur = [], prev = null;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it.str || !it.str.trim()) { cur.push(it); continue; }
+      if (prev && it.transform && prev.transform && prev.width > 0 && it.width > 0) {
+        var fs = Math.abs(it.transform[3]) || 10, gap = it.transform[4] - (prev.transform[4] + (prev.width || 0));
+        if (gap > 0.8 * fs || it.transform[4] < prev.transform[4] - 0.01) { cells.push(cur); cur = []; }
+      }
+      cur.push(it); prev = it;
+    }
+    cells.push(cur);
+    if (cells.length < 2) return visualItemsToLogical(items);
+    var parts = [];
+    for (var c = 0; c < cells.length; c++) { var t = visualItemsToLogical(cells[c]); if (t) parts.push(t); }
+    return parts.join(" ");
   }
   function lineFromItems(items) {
     if (!logicalGlyphRuns(items)) {
@@ -524,10 +715,66 @@
         if (pm >= 2) multiVisual = true;
       }
       // Items that pack several presentation forms are whole visual runs: leave them to the older repair.
-      if (pres >= 2 && rising > falling && !multiVisual) return visualItemsToLogical(items);
+      if (pres >= 2 && rising > falling && !multiVisual) return visualCells(items);
     }
     var ordered = items;
     if (logicalGlyphRuns(items)) {
+      // A line whose x only falls from item to item is one right-to-left run already in reading order (MuPDF-style output):
+      // keep the stream order, and join the glyph items without a space unless there is a visible gap.
+      var onlyFalling = true, nG = 0, prevIt = null, gaps = [], parts = [];
+      for (var f0 = 0; f0 < items.length; f0++) {
+        var q0 = items[f0]; if (!q0.str || !q0.str.trim()) continue;
+        if (!q0.transform) { onlyFalling = false; break; }
+        if (prevIt && q0.transform[4] > prevIt.transform[4] + 0.01) { onlyFalling = false; break; }
+        if (PRESENTATION.test(q0.str) && q0.str.trim().length === 1) nG++;
+        var gapF = prevIt ? (prevIt.transform[4] - (q0.transform[4] + (q0.width || 0))) : 0;
+        if (prevIt) gaps.push(gapF);
+        parts.push({ s: q0.str.trim(), gap: gapF, fs: Math.abs(q0.transform[3]) || 10 });
+        prevIt = q0;
+      }
+      // A space goes where the gap is well above this line's usual gap between glyphs of one word (the median gap), with a small floor.
+      var joined = "";
+      if (onlyFalling && nG >= 2) {
+        var sortedG = gaps.slice().sort(function (x, y) { return x - y; });
+        var med = sortedG.length ? Math.max(0, sortedG[Math.floor(sortedG.length / 2)]) : 0;
+        for (var j0 = 0; j0 < parts.length; j0++) {
+          if (j0 > 0 && parts[j0].gap > Math.max(0.08 * parts[j0].fs, 2 * med)) joined += " ";
+          joined += parts[j0].s;
+        }
+      }
+      if (onlyFalling && nG >= 2) { joined = joined.normalize ? joined.normalize("NFKC") : joined; return joined.replace(/\s+/g, " ").trim(); }
+      // wkhtmltopdf and MuPDF write one presentation-form glyph per item. Inside a run the glyphs fall (reading order);
+      // the runs (an Arabic phrase, a Latin name, a number) come left to right on the page. Rebuild the line as: runs from the
+      // rightmost to the leftmost, glyphs of a run in stream order, a space only where a visible gap separates two glyphs.
+      var segs = [], cur = null, prevT = null, okSeg = true, spacer = false;
+      for (var g0 = 0; g0 < items.length; g0++) {
+        var q1 = items[g0]; if (!q1.str || !q1.str.trim()) { spacer = true; continue; }
+        if (!q1.transform) { okSeg = false; break; }
+        var glyph = q1.str.trim().length === 1 && !/[A-Za-z0-9]/.test(q1.str);
+        if (!cur || cur.glyph !== glyph || !glyph || q1.transform[4] > prevT.transform[4] + 0.01) { cur = { glyph: glyph, items: [], right: q1.transform[4] + (q1.width || 0) }; segs.push(cur); }
+        if (spacer) q1 = Object.create(q1, { sp: { value: true } }); spacer = false;
+        cur.items.push(q1); prevT = q1;
+      }
+      if (okSeg && segs.length) {
+        segs.sort(function (a, b) { return b.right - a.right; });
+        var gl = [];
+        for (var s2 = 0; s2 < segs.length; s2++) { var it2 = segs[s2].items; if (segs[s2].glyph) for (var t2 = 1; t2 < it2.length; t2++) gl.push(it2[t2 - 1].transform[4] - (it2[t2].transform[4] + (it2[t2].width || 0))); }
+        gl.sort(function (a, b) { return a - b; });
+        var medG = gl.length ? Math.max(0, gl[Math.floor(gl.length / 2)]) : 0;
+        var parts = [];
+        for (var s1 = 0; s1 < segs.length; s1++) {
+          var txt1 = "", pv = null, its = segs[s1].items;
+          for (var t1 = 0; t1 < its.length; t1++) {
+            var qq = its[t1];
+            if (pv && segs[s1].glyph) { var gp = pv.transform[4] - (qq.transform[4] + (qq.width || 0)), fz = Math.abs(qq.transform[3]) || 10; if (qq.sp || (qq.width && gp > Math.max(0.08 * fz, 2 * medG))) txt1 += " "; }
+            else if (pv) txt1 += " ";
+            txt1 += qq.str.trim(); pv = qq;
+          }
+          parts.push(txt1);
+        }
+        var out1 = parts.join(" "); if (out1.normalize) out1 = out1.normalize("NFKC");
+        return out1.replace(/\s+/g, " ").trim();
+      }
       ordered = [];
       var run = [];
       for (var i = 0; i < items.length; i++) {
@@ -586,7 +833,15 @@
       }
     }
     var line = "";
-    for (var k = 0; k < ordered.length; k++) line += ordered[k].str + " ";
+    for (var k = 0; k < ordered.length; k++) {
+      var cur = ordered[k];
+      line += cur.str;
+      var nx = k + 1 < ordered.length ? ordered[k + 1] : null;
+      // Items that touch on the same baseline are pieces of one word (a ligature such as "ffi", a Devanagari cluster):
+      // join them. Anything else keeps the single space between items.
+      if (nx && touchesNext(cur, nx)) continue;
+      line += " ";
+    }
     return line.trim();
   }
 
@@ -682,6 +937,7 @@
     splitOnScriptSwitch: splitOnScriptSwitch,
     fixVisualOrderRtl: fixVisualOrderRtl,
     continuesAcrossPages: continuesAcrossPages,
+    foldMarks: foldMarks,
     lineFromItems: lineFromItems,
     normalizeWhitespace: normalizeWhitespace,
     normalizeExtractedText: normalizeExtractedText,
