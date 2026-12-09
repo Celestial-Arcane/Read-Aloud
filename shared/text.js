@@ -232,7 +232,7 @@
       if (!segs) {
         // Regex fallback. Split after sentence punctuation, including when a
         // closing quote follows it. Parentheses are deliberately excluded.
-        segs = mergeNoteMarks(mergeClosers(par.split(new RegExp("(?<=[.!?…؟][\"'”’»]*\\s+)(?=[^\\s\\p{Ll}])", "u"))));
+        segs = mergeNoteMarks(mergeClosers(par.split(new RegExp("(?<=[.!?…؟][\"'”’»]*\\s{1,64})(?=[^\\s\\p{Ll}])", "u"))));
       }
       for (var k = 0; k < segs.length; k++) pieces.push(segs[k]);
     }
@@ -400,7 +400,8 @@
     if (!/\p{L}/u.test(prev)) return false;
     // A page number ("12", "Page 3", "3 of 10") at the end of the page or at the top of the next one: never join through it.
     const pn = /^\W*(?:page|p\.|pg\.?|seite|p\u00E1gina|\u0635\u0641\u062D\u0629)?\s*\p{Nd}+(?:\s*(?:of|\/|de|von)\s*\p{Nd}+)?\W*$/iu;
-    if (pn.test(prev) || pn.test(next)) return false;
+    // A page number line is short; a longer string is never one, and testing it would be quadratic on a long run of spaces.
+    if ((prev.length <= 120 && pn.test(prev)) || (next.length <= 120 && pn.test(next))) return false;
     if (/[.!?\u2026:;\u061F\u06D4\u061B\u3002\uFF01\uFF1F"'\u201C\u201D\u2018\u2019)\]\u00BB]$/.test(prev)) return false;
     const c = next.match(/^[\s"'\u201C\u2018(\[\u00AB]*(\p{L})/u);
     return !!c && c[1] === c[1].toLowerCase();
@@ -485,7 +486,7 @@
     for (var i = items.length - 1; i >= 0; i--) {
       var t0 = items[i].str || "";
       // a Latin/digit item whose trailing punctuation was stored first: ".PDF" -> "PDF."
-      var lead = /^([.,;:!?]+)([^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*[A-Za-z0-9][^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*)$/.exec(t0);
+      var lead = /^(?=([.,;:!?]+))\1([^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*[A-Za-z0-9][^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]*)$/.exec(t0);
       if (lead) t0 = lead[2] + lead[1];
       rev.push(t0);
     }
@@ -539,6 +540,50 @@
         run.push(items[i]);
       }
       ordered = ordered.concat(run.reverse());
+    }
+    /* Logical-order Arabic text (strings already in reading order, no presentation forms), as written by
+       LibreOffice and similar: the items of one line come in left-to-right page order, but a right-to-left line
+       reads from its rightmost item. Put the items in descending x so a wrapped or split line keeps its
+       start first. Lines that are mostly Latin, or have a single item, are left as they are. */
+    if (ordered === items && items.length > 1 && !PRESENTATION.test(items.map(function (q) { return q.str || ""; }).join(""))) {
+      var ar = 0, la = 0, positioned = true;
+      for (var m = 0; m < items.length; m++) {
+        var sm = items[m].str || "";
+        ar += (sm.match(/[\u0600-\u06FF]/g) || []).length; la += (sm.match(/[A-Za-z]/g) || []).length;
+        if (items[m].str && items[m].str.trim() && !items[m].transform) positioned = false;
+      }
+      if (positioned && ar > la) {
+        // Skip lines that are not one right-to-left run: a sentence end between segments means the segments
+        // are placed left to right, and a wide gap between items means table cells.
+        var txt = items.filter(function (q) { return q.str && q.str.trim(); });
+        // A line whose leftmost item starts with a Latin letter or digit is a left-to-right line with Arabic inside it (for example "Chapter 2: ..."): keep it as it is.
+        if (txt.length && /^\s*[A-Za-z0-9]/.test(txt[0].str)) positioned = false;
+        for (var v = 0; v < txt.length; v++) {
+          if (v > 0 && v < txt.length - 1 && /[.!?\u061F]\s*$/.test(txt[v].str)) { positioned = false; break; }
+          if (v > 0 && txt[v].width) {
+            var gap = txt[v].transform[4] - (txt[v - 1].transform[4] + (txt[v - 1].width || 0)), fs = Math.abs(txt[v].transform[3]) || 10;
+            if (gap > 0.6 * fs) { positioned = false; break; }
+          }
+        }
+      }
+      if (positioned && ar > la) {
+        // Empty marker items have no position: keep them out of the sort so the comparison stays consistent.
+        var withText = [], blanks = [];
+        for (var u = 0; u < items.length; u++) (items[u].str && items[u].str.trim() ? withText : blanks).push({ q: items[u], idx: u });
+        withText.sort(function (a, b) { var d = b.q.transform[4] - a.q.transform[4]; return Math.abs(d) < 0.01 ? a.idx - b.idx : d; });
+        // Items without Arabic letters that sit next to each other (a Latin name, a time such as 11 : 45, digit groups) keep the order
+        // the PDF stream gave them: a visual-order stream lists a left-to-right run left to right, and a logical-order stream already
+        // lists a right-to-left run in reading order. Only Arabic items are placed by position.
+        var recs = withText.concat(blanks);
+        for (var a0 = 0; a0 < withText.length; ) {
+          if (/[\u0600-\u06FF]/.test(recs[a0].q.str)) { a0++; continue; }
+          var b0 = a0 + 1;
+          while (b0 < withText.length && !/[\u0600-\u06FF]/.test(recs[b0].q.str)) b0++;
+          if (b0 - a0 > 1) { var seg = recs.slice(a0, b0).sort(function (p, q) { return p.idx - q.idx; }); for (var z0 = 0; z0 < seg.length; z0++) recs[a0 + z0] = seg[z0]; }
+          a0 = b0;
+        }
+        ordered = recs.map(function (r) { return r.q; });
+      }
     }
     var line = "";
     for (var k = 0; k < ordered.length; k++) line += ordered[k].str + " ";
