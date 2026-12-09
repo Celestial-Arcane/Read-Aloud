@@ -16,7 +16,10 @@ const btn=(pg,txt)=>pg.evaluate(t=>{const b=[...document.querySelectorAll("#pipe
 (async()=>{
  {const {browser,id}=await ext([]);
   for(const [w,h] of [[390,700],[320,568]]){
-   const pg=await browser.newPage();await pg.setViewport({width:w,height:h});await pg.goto(`chrome-extension://${id}/reader/reader.html`);await sleep(1000);
+   const pg=await browser.newPage();await pg.setViewport({width:w,height:h});
+   /* Slow the real download (about 1 MB/s) so the Downloading state lasts long enough to check and Cancel always lands mid-download. Without it a fast network finished the voice before the check. */
+   {const cdp=await pg.createCDPSession();await cdp.send("Network.enable");await cdp.send("Network.emulateNetworkConditions",{offline:false,latency:50,downloadThroughput:1024*1024,uploadThroughput:-1});}
+   await pg.goto(`chrome-extension://${id}/reader/reader.html`);await sleep(1000);
    await (await pg.$("#file-input")).uploadFile(fix);await pg.waitForFunction(()=>/^Loaded/.test(document.getElementById("progress").textContent),{timeout:30000});
    await pg.select("#language","en");await sleep(1500);
    chk(await btn(pg,"Choose Piper Alba"),`@${w}: Choose Piper Alba clicked`);await sleep(800);
