@@ -398,3 +398,63 @@ test("emoji after sentence-final punctuation stays with the sentence before", ()
   const zwj = "A. " + "\u{1F468}\u200D".repeat(26) + "\ud83d B.";
   const t1 = Date.now(); S(zwj); assert.ok(Date.now() - t1 < 2000, "zwj chain took " + (Date.now() - t1) + " ms");
 });
+
+test("a right-to-left line split in two items keeps its start first (logical-order Arabic)", () => {
+  const items = [
+    { str: "\u0627\u0644\u0641\u0631\u0642\u0629 \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u064a\u0629", transform: [1, 0, 0, 1, 100, 700] },
+    { str: "\u064a\u062d\u0636\u0631 \u0639\u0644\u0649 \u0634\u0627\u0637\u0626 \u0627\u0644\u0628\u062d\u0631", transform: [1, 0, 0, 1, 300, 700] }
+  ];
+  assert.equal(RAText.lineFromItems(items), "\u064a\u062d\u0636\u0631 \u0639\u0644\u0649 \u0634\u0627\u0637\u0626 \u0627\u0644\u0628\u062d\u0631 \u0627\u0644\u0641\u0631\u0642\u0629 \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u064a\u0629");
+});
+
+test("Arabic line with an English word and a number in separate items reads right to left around them", () => {
+  const items = [
+    { str: "\u062f\u0631\u0647\u0645", transform: [1, 0, 0, 1, 60, 700] },
+    { str: "250", transform: [1, 0, 0, 1, 120, 700] },
+    { str: "Google", transform: [1, 0, 0, 1, 180, 700] },
+    { str: "\u0627\u0634\u062a\u0631\u0649 \u0645\u0646", transform: [1, 0, 0, 1, 260, 700] }
+  ];
+  // Items without Arabic letters that sit next to each other keep the order the PDF stream gave them (here "250" then "Google"):
+  // only the Arabic items are placed by position. A visual-order stream lists a left-to-right run left to right, and a
+  // logical-order stream already lists it in reading order.
+  assert.equal(RAText.lineFromItems(items), "\u0627\u0634\u062a\u0631\u0649 \u0645\u0646 250 Google \u062f\u0631\u0647\u0645");
+});
+
+test("runs of items without Arabic letters keep stream order inside an Arabic line", () => {
+  const it = (str, x, w) => ({ str, width: w, height: 10, transform: [10, 0, 0, 10, x, 700] });
+  const A1 = "\u062d\u0641\u0644", A2 = "\u0641\u064a \u0627\u0644\u0645\u0633\u0631\u062d \u0627\u0644\u0643\u0628\u064a\u0631";
+  const norm = (x) => x.replace(/\s+/g, " ").trim();
+  /* Name run, items left to right in the stream (x ascending) */
+  assert.equal(norm(RAText.lineFromItems([it(A2, 150, 90), it("Nile", 242, 28), it("Band", 272, 28), it(A1, 302, 30)])), norm(A1 + " Nile Band " + A2));
+  /* Time 11:45, x ascending in the stream */
+  const t = RAText.lineFromItems([it("\u0645\u0633\u0627\u0621", 200, 30), it("11", 232, 14), it(":", 246, 5), it("45", 251, 14), it("\u0627\u0644\u0633\u0627\u0639\u0629", 267, 40)]);
+  assert.ok(/11\s*:\s*45/.test(t), "time keeps its order: " + t);
+  /* Phone number as a logical-order stream lists it: groups in reading order but x descending */
+  const ph = RAText.lineFromItems([it("\u0627\u0644\u0647\u0627\u062a\u0641", 400, 40), it("+212", 360, 30), it("622", 328, 20), it("675", 306, 20), it("154", 284, 20), it("\u0631\u0642\u0645", 250, 30)]);
+  assert.ok(/\+212\s+622\s+675\s+154/.test(ph), "phone groups keep stream order: " + ph);
+});
+
+test("English and mostly-Latin lines, and single-item lines, are not reordered", () => {
+  const en = [{ str: "Hello", transform: [1, 0, 0, 1, 50, 700] }, { str: "world", transform: [1, 0, 0, 1, 120, 700] }, { str: "\u0645\u0631\u062d\u0628\u0627", transform: [1, 0, 0, 1, 190, 700] }];
+  assert.equal(RAText.lineFromItems(en), "Hello world \u0645\u0631\u062d\u0628\u0627");
+  const one = [{ str: "\u0645\u0631\u062d\u0628\u0627 \u0628\u0643\u0645", transform: [1, 0, 0, 1, 50, 700] }];
+  assert.equal(RAText.lineFromItems(one), "\u0645\u0631\u062d\u0628\u0627 \u0628\u0643\u0645");
+});
+
+test("long runs of whitespace or punctuation do not make the splitters quadratic", () => {
+  const time = (f) => { const t0 = Date.now(); f(); return Date.now() - t0; };
+  const N = 100000;
+  assert.ok(time(() => RAText.splitIntoSentences("A." + "\u00A0".repeat(N) + "B")) < 2000, "nbsp run after a full stop");
+  assert.ok(time(() => RAText.splitIntoSentences("A." + "\u3000".repeat(N) + "B")) < 2000, "ideographic-space run");
+  assert.ok(time(() => RAText.continuesAcrossPages("a", "!" + " ".repeat(N) + "x")) < 2000, "page-number test on a long space run");
+  assert.ok(time(() => RAText.continuesAcrossPages("!" + " ".repeat(N) + "x", "b")) < 2000, "page-number test, previous page");
+  const items = [{ str: "\u0628 ", transform: [1, 0, 0, 1, 0, 0] }, { str: ".".repeat(N) + "a", transform: [1, 0, 0, 1, 10, 0] }];
+  assert.ok(time(() => RAText.lineFromItems(items)) < 2000, "long punctuation item");
+  assert.equal(RAText.continuesAcrossPages("Some text", "Page 3 of 10"), false, "short page number still blocks the join");
+});
+
+test("a left-to-right line that starts in Latin keeps its order when it holds Arabic", () => {
+  const it = (str, x, w) => ({ str, width: w, height: 10, transform: [10, 0, 0, 10, x, 700] });
+  const line = [it("Chapter 2: ", 50, 55), it("\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a ", 105, 70), it("Another", 175, 40)];
+  assert.equal(RAText.lineFromItems(line).replace(/\s+/g, " ").trim(), "Chapter 2: \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a Another");
+});
