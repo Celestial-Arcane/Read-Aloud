@@ -81,6 +81,7 @@ button.destructive:active { background: var(--status-error-fill); color: #fff; }
 #text-view > * { max-width: var(--measure-reading); margin-inline: auto; }
 #text-view:empty { display: none; }
 #text-view .sentence { cursor: pointer; border-radius: var(--radius-xs); padding: 0 1px; box-shadow: var(--mark-x, -3px) 0 0 0 transparent; }
+#text-view .sentence.long { display: block; } /* very long sentences only, see renderSentences */
 #text-view .sentence:hover { background: var(--accent-subtle-hover); }
 #text-view .sentence:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; } /* keyboard focus ring, also in Firefox */
 #text-view .sentence:dir(rtl) { --mark-x: 3px; } /* the speaking bar marks the START of the sentence: right side in right-to-left text */

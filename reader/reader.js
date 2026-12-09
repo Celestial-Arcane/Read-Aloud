@@ -279,8 +279,12 @@ async function recognizePage(worker, canvas, alive) {
     }
     const all = parts.join(" ");
     const ar = (all.match(/[\u0600-\u06FF]/g) || []).length, la = (all.match(/[A-Za-z]/g) || []).length;
-    if (ar > la) parts.reverse(); // right-to-left page: first column is on the right
-    return RAText.splitOnScriptSwitch(parts.filter(Boolean).join("\n\n"));
+    // A sideways scan shows its text lines as vertical stripes that look like columns. Their text is not
+    // word-like, so fall through to the whole-page read, which also tries the other orientations.
+    if (wordLikeShare(all) >= 0.45) {
+      if (ar > la) parts.reverse(); // right-to-left page: first column is on the right
+      return RAText.splitOnScriptSwitch(parts.filter(Boolean).join("\n\n"));
+    }
   }
   const res = await rec(canvas);
   let best = res.data, bestText = best.text || "";
@@ -442,7 +446,9 @@ function renderSentences() {
   textView.setAttribute("dir", documentDirection(sentences));
   sentenceEls = sentences.map((s, i) => {
     const span = document.createElement("span");
-    span.className = "sentence";
+    // A sentence of several thousand characters (a file with no punctuation) is laid out as its own block: as one inline box over
+    // thousands of lines the browser lays it out in quadratic time and Play takes seconds to start.
+    span.className = s.length > 8000 ? "sentence long" : "sentence";
     span.setAttribute("dir", "auto"); // each sentence picks its own direction from its first strong character, so the speaking bar (:dir() in reader.css) sits on the side the sentence starts, even in mixed-script documents
     span.textContent = s; // the gap between sentences is a text node between the spans (below), so it sits on the article side, not inside an isolated span
     // Click-to-seek, made keyboard-operable (B8): focusable, button role,
@@ -737,7 +743,7 @@ function updateRecommendation(voices) {
   const tok = ++recoTok, startVal = voiceSelect.value, synth = window.speechSynthesis;
   const stored = synth && typeof synth.piperStored === "function" ? synth.piperStored(rec.voice) : Promise.resolve(false);
   stored.then((ok) => {
-    if (tok !== recoTok) return;
+    if (tok !== recoTok || recoDismissed) return; /* "Not now" pressed while this check was pending: do not bring the offer back */
     /* The old offer stays on screen until this check finishes, then is swapped in one step (no blank flicker on voice-list refreshes). */
     if (ok && !savedVoiceURI && !voiceTouched && voiceSelect.value === startVal && voices.indexOf(rec.voice) >= 0) {
       box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none";
