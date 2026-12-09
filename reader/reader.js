@@ -343,17 +343,19 @@ async function extractPdfText(file, token) {
     // not interleave line by line (RAText.splitColumns returns one column
     // for ordinary single-column pages, leaving behavior unchanged).
     const pageStart = out.length;
-    for (const columnItems of RAText.splitColumns(content.items)) {
+    for (const columnItems of RAText.splitColumns(RAText.foldMarks(content.items))) {
       let lastY = null;
       let lineItems = [];
       for (const item of columnItems) {
         const y = item.transform ? item.transform[5] : null;
-        if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
+        // A zero-width mark (shadda, kasra, damma) sits above or below the baseline: it never starts a new line.
+        const riding = item.width === 0 && item.str && /^[\s\u0000\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\uFC5E-\uFC63\uFE70-\uFE7F]*$/.test(item.str);
+        if (lastY !== null && y !== null && !riding && Math.abs(y - lastY) > 2) {
           out.push(RAText.lineFromItems(lineItems));
           lineItems = [];
         }
         lineItems.push(item);
-        lastY = y;
+        if (!riding) lastY = y;
         // Empty hasEOL items are line-break markers: flush the pending line
         // once, never as a blank line (a blank line here would break
         // de-hyphenation of words split across lines).
