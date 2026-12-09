@@ -37,13 +37,16 @@ window.VoiceDropdown = (function () {
     var btn = document.createElement("button");
     btn.type = "button"; btn.id = btnId; btn.className = "vdd-button";
     btn.setAttribute("aria-haspopup", "listbox"); btn.setAttribute("aria-expanded", "false");
-    btn.setAttribute("aria-labelledby", (select.getAttribute("aria-labelledby") || "") || "");
     var lbl = select.closest("label");
+    /* The label's own words only ("Voice"): its textContent also holds every option's text. */
+    var labelText = "Voice";
+    if (lbl) { for (var ln = lbl.firstChild; ln; ln = ln.nextSibling) { if (ln.nodeType === 3 && ln.nodeValue.trim()) { labelText = ln.nodeValue.trim(); break; } } }
+    btn.setAttribute("aria-labelledby", (select.getAttribute("aria-labelledby") || "") || "");
     if (lbl && lbl.id) btn.setAttribute("aria-labelledby", lbl.id + " " + btnId);
 
     var list = document.createElement("div");
     list.id = listId; list.className = "vdd-listbox"; list.setAttribute("role", "listbox");
-    list.setAttribute("aria-label", lbl ? lbl.textContent.trim() : "Voice");
+    list.setAttribute("aria-label", labelText);
     list.hidden = true;
     btn.setAttribute("aria-controls", listId);
 
@@ -90,7 +93,7 @@ window.VoiceDropdown = (function () {
       return isPiperValue(o.value) ? piperIdOf(o.value) : null;
     }
     function currentText() { var o = select.options[select.selectedIndex]; return o ? o.textContent : ""; }
-    function paintButton() { btn.innerHTML = '<span class="vdd-current"></span>' + CARET_SVG; btn.querySelector(".vdd-current").textContent = currentText(); }
+    function paintButton() { if (!btn.getAttribute("aria-labelledby")) btn.setAttribute("aria-label", labelText + ": " + currentText()); btn.innerHTML = '<span class="vdd-current"></span>' + CARET_SVG; btn.querySelector(".vdd-current").textContent = currentText(); }
 
     var dlState = {}; /* piperId -> true once known downloaded. Lives OUTSIDE rows: rebuild() replaces rows,
                          and resetting this map there made every downloaded voice flash its download arrow
