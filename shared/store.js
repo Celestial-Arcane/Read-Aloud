@@ -52,6 +52,19 @@
     if (cb) setTimeout(cb, 0);
   }
 
+  /* Serialise read-modify-write saves across every extension page (tabs, popup) with a Web Lock, so two saves
+     issued close together cannot overwrite each other with a stale copy. Falls back to the plain call. */
+  function locked(fn, cb) {
+    var done = function () { if (cb) cb(); };
+    try {
+      if (typeof navigator !== "undefined" && navigator.locks && navigator.locks.request) {
+        navigator.locks.request("readaloud-store", function () { return new Promise(function (res) { fn(function () { res(); done(); }); }); }).catch(function () { fn(done); });
+        return;
+      }
+    } catch (e) {}
+    fn(done);
+  }
+
   function removeAll(cb) {
     var b = backend();
     if (b) { b.remove(["settings", "positions"], function () { if (cb) cb(); }); return; }
@@ -101,7 +114,7 @@
       });
     },
     saveSettings: function (settings, cb) {
-      getArea(["settings"], function (r) {
+      locked(function (cb) { getArea(["settings"], function (r) {
         var s = plainSettings(r.settings);
         if (typeof settings.rate === "number") s.rate = settings.rate;
         if (typeof settings.pitch === "number") s.pitch = settings.pitch;
@@ -125,7 +138,7 @@
         }
         if ("onlineOptIn" in settings) s.onlineOptIn = settings.onlineOptIn === true;
         setArea({ settings: s }, cb);
-      });
+      }); }, cb);
     },
     loadPosition: function (key, cb) {
       getArea(["positions"], function (r) {
@@ -135,12 +148,12 @@
       });
     },
     savePosition: function (key, index, cb) {
-      getArea(["positions"], function (r) {
+      locked(function (cb) { getArea(["positions"], function (r) {
         var p = prune(r.positions || {});
         p[key] = { i: index, t: Date.now() };
         p = prune(p);
         setArea({ positions: p }, cb);
-      });
+      }); }, cb);
     },
     clearAll: removeAll,
     _prune: prune // exposed for tests
