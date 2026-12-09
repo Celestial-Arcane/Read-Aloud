@@ -458,3 +458,80 @@ test("a left-to-right line that starts in Latin keeps its order when it holds Ar
   const line = [it("Chapter 2: ", 50, 55), it("\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a ", 105, 70), it("Another", 175, 40)];
   assert.equal(RAText.lineFromItems(line).replace(/\s+/g, " ").trim(), "Chapter 2: \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062b\u0627\u0646\u064a Another");
 });
+
+test("space-separated digit groups in a visual-order Arabic line read in logical order", () => {
+  const it = (str, x, w) => ({ str, width: w, height: 10, transform: [10, 0, 0, 10, x, 700] });
+  const g = ["\uFEAA", "\uFEE8", "\uFE98", "\uFEB4", "\uFEE3"]; let x = 190;
+  const glyphs = g.map((s) => { x += 6; return it(s, x, 6); });
+  const out = RAText.lineFromItems([it("154 675 622 212", 100, 80)].concat(glyphs));
+  assert.ok(out.includes("212 622 675 154"), "digit groups in logical order: " + out);
+});
+
+test("one-glyph-per-item right-to-left line with falling x keeps stream order and joins the glyphs", () => {
+  const it = (str, x, w) => ({ str, width: w, height: 10, transform: [10, 0, 0, 10, x, 700] });
+  const g = ["\uFEE3", "\uFEAE", "\uFEA3", "\uFE92", "\uFE8E"]; let x = 100;
+  const items = g.map((s) => { x -= 6; return it(s, x, 6); });
+  assert.equal(RAText.lineFromItems(items), "\u0645\u0631\u062d\u0628\u0627");
+});
+
+test("one-glyph-per-item line puts a space at a word gap that is small but far above the gap inside a word", () => {
+  const it = (str, x, w) => ({ str, width: w, height: 10, transform: [10, 0, 0, 10, x, 700] });
+  const w1 = ["\uFEE3", "\uFEAE", "\uFEA3", "\uFE92", "\uFE8E"], w2 = ["\uFEE3", "\uFEAE", "\uFEA3", "\uFE92", "\uFE8E"];
+  let x = 200; const items = [];
+  w1.forEach((s) => { x -= 6; items.push(it(s, x, 6)); });
+  x -= 2.2; /* word gap: 0.22 of the font size (10), glyph gaps inside a word are 0 */
+  w2.forEach((s) => { x -= 6; items.push(it(s, x, 6)); });
+  assert.equal(RAText.lineFromItems(items), "\u0645\u0631\u062d\u0628\u0627 \u0645\u0631\u062d\u0628\u0627");
+});
+
+test("one-glyph-per-item line with several runs reads the runs right to left, glyphs of a run in stream order", () => {
+  const it = (str, x, w) => ({ str, width: w, height: 10, transform: [10, 0, 0, 10, x, 700] });
+  const word = (x0) => ["\uFEE3", "\uFEAE", "\uFEA3", "\uFE92", "\uFE8E"].map((s, i) => it(s, x0 - 6 * (i + 1), 6));
+  /* page left to right: a number run, a Latin name, then two Arabic words (x falls inside each word, and the word run sits to the right) */
+  const items = [it("2026", 20, 24), it("Google", 60, 40)].concat(word(160)).concat(word(240));
+  const out = RAText.lineFromItems(items);
+  assert.equal(out, "\u0645\u0631\u062d\u0628\u0627 \u0645\u0631\u062d\u0628\u0627 Google 2026");
+});
+
+test("foldMarks folds zero-width vowel-mark items into their letter and drops blank fillers", () => {
+  const it = (str, x, y, w) => ({ str, width: w, transform: [1, 0, 0, 1, x, y] });
+  const items = [
+    it("ب", 100, 700, 6), it("َ", 101, 704, 0), it("\u0000", 106, 700, 0), it("س", 106, 700, 5),
+    it(" ِ", 108, 698.5, 0), it(" ", 111, 700, 0), it("م", 111, 700, 6), it("ْ", 114, 703, 0)
+  ];
+  const out = RAText.foldMarks(items);
+  assert.deepEqual(out.map((o) => o.str), ["بَ", "سِ", "مْ"]);
+  assert.equal(RAText.foldMarks(items.slice(0, 1))[0], items[0]);
+  const plain = [it("abc", 0, 0, 10)];
+  assert.equal(RAText.foldMarks(plain), plain);
+  assert.equal(RAText.foldMarks([it("الْمُرْسَلِين َ", 0, 0, 40)])[0].str, "الْمُرْسَلِينَ");
+});
+
+test("foldMarks keeps a mark after its word on that word and does not leave a false space for a blank carrier", () => {
+  const it = (str, x, y, w) => ({ str, width: w, transform: [1, 0, 0, 1, x, y] });
+  const out = RAText.foldMarks([it("مبكرا", 100, 700, 28), it("ً", 128.5, 703, 0), it("وتناول", 129, 700, 30)]);
+  assert.deepEqual(out.map((o) => o.str), ["مبكراً", "وتناول"]);
+  const sp = RAText.foldMarks([it("ا", 10, 700, 3), it(" ", 13, 700, 2.7), it("\u0000", 15, 703, 0), it("ر", 13, 700, 6)]);
+  assert.deepEqual(sp.map((o) => o.str), ["ا", "ر"]);
+  const real = RAText.foldMarks([it("ا", 10, 700, 3), it(" ", 13, 700, 5), it("ر", 18, 700, 6)]);
+  assert.equal(real.length, 3);
+});
+
+test("foldMarks moves a word space that a producer put before a mark behind the mark", () => {
+  const it = (str) => ({ str, width: 40, transform: [1, 0, 0, 1, 0, 0] });
+  assert.equal(RAText.foldMarks([it("جَامِعَة ٍفِي الْعَالَم ِمَا")])[0].str, "جَامِعَةٍ فِي الْعَالَمِ مَا");
+  assert.equal(RAText.foldMarks([it("الْمُرْسَلِين َ سَيِّدِنَا")])[0].str, "الْمُرْسَلِينَ سَيِّدِنَا");
+});
+
+test("lineFromItems joins items that touch on one baseline and keeps a space between separate words", () => {
+  const it = (str, x, w) => ({ str, width: w, transform: [10, 0, 0, 10, x, 700] });
+  assert.equal(RAText.lineFromItems([it("o", 0, 5), it("ffi", 5, 12), it("ce", 17, 10)]), "office");
+  assert.equal(RAText.lineFromItems([it("one", 0, 20), it("two", 24, 20)]), "one two");
+  assert.equal(RAText.lineFromItems([it("one", 0, 20), it("two", 20.2, 20)]), "onetwo");
+});
+
+test("lineFromItems keeps a full stop that touches the next item as a sentence end", () => {
+  const it = (str, x, w) => ({ str, width: w, transform: [10, 0, 0, 10, x, 700] });
+  assert.equal(RAText.lineFromItems([it(".", 0, 3), it("7", 3, 5)]), ". 7");
+  assert.equal(RAText.lineFromItems([it("11", 0, 10), it(":", 10, 3), it("45", 13, 10)]), "11:45");
+});
