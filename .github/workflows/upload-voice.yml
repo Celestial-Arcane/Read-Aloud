@@ -1,0 +1,40 @@
+name: upload-voice
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: URL of the voice model to fetch
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch the voice model
+        run: curl -fL --retry 3 --retry-delay 5 -o voice.onnx "${{ inputs.url }}"
+
+      - name: Verify the exact bytes
+        run: |
+          size=$(stat -c %s voice.onnx)
+          sha=$(sha256sum voice.onnx | cut -d' ' -f1)
+          echo "observed size=$size"
+          echo "observed sha256=$sha"
+          if [ "$size" != "38911108" ]; then
+            echo "size mismatch: expected 38911108, got $size"
+            exit 1
+          fi
+          if [ "$sha" != "53dd5f3ebfb46ff26e43ff14ee5a871cf55c7d5ebfdfb034621bbda7368e12e5" ]; then
+            echo "sha256 mismatch: expected 53dd5f3ebfb46ff26e43ff14ee5a871cf55c7d5ebfdfb034621bbda7368e12e5, got $sha"
+            exit 1
+          fi
+
+      - name: Attach to the v1.0.48 release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mv voice.onnx en_US-ljspeech-high-int8.onnx
+          gh release upload v1.0.48 en_US-ljspeech-high-int8.onnx --clobber
