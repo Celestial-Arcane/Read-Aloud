@@ -307,6 +307,21 @@ async function recognizePage(worker, canvas, alive) {
   return RAText.splitOnScriptSwitch(bestText.trim());
 }
 
+/* A few Arabic code points carry a whole phrase in one character: U+FDF2 is the Allah ligature, U+FDFD the
+   basmala. A reader should say the words, not the glyph, and PDF text layers do carry the code point. Only code
+   points verified against a real file are mapped; the rest of U+FDF0-U+FDFF and every presentation form in
+   U+FE70-U+FEFF is left exactly as the PDF wrote it, because those render correctly today and rewriting them
+   would change text nobody asked to change. U+FDFA and U+FDFB are deliberately absent: PDF producers decompose
+   them into reversed letter runs before they reach us, so there is nothing faithful to map. */
+const ARABIC_LIGATURE_TEXT = {
+  "\uFDF2": "\u0627\u0644\u0644\u0647",                                                       // ALLAH -> الله
+  "\uFDFD": "\u0628\u0633\u0645 \u0627\u0644\u0644\u0647 \u0627\u0644\u0631\u062d\u0645\u0646 \u0627\u0644\u0631\u062d\u064a\u0645" // BISMILLAH -> بسم الله الرحمن الرحيم
+};
+function expandArabicLigatures(text) {
+  if (!/[\uFDF0-\uFDFF]/.test(text)) return text;
+  return text.replace(/[\uFDF0-\uFDFF]/g, (c) => ARABIC_LIGATURE_TEXT[c] || c);
+}
+
 async function extractPdfText(file, token) {
   const data = new Uint8Array(await file.arrayBuffer());
   const loadingTask = pdfjsLib.getDocument({ data });
@@ -374,7 +389,14 @@ async function extractPdfText(file, token) {
   await stopOcr();
   const joined = segments.map((sg) => sg.ocr ? sg.text : RAText.fixVisualOrderRtl(sg.text)).join("\n");
   lastOcrPages = ocrPages;
-  return RAText.normalizeExtractedText(joined);
+  // One debug line per file when the repair fired: the count only, never the individual substitutions.
+  let lamAlefFixes = 0;
+  const lamAlefText = RAText.fixLamAlefOrder(RAText.normalizeExtractedText(joined), () => { lamAlefFixes++; });
+  if (lamAlefFixes && typeof console !== "undefined" && console.debug) {
+    console.debug("ReadAloud: lam-alef repair " + lamAlefFixes + " substitution" + (lamAlefFixes === 1 ? "" : "s") +
+      " in " + lamAlefText.length + " characters");
+  }
+  return expandArabicLigatures(lamAlefText);
   } finally {
     // Release the parsed document and its worker-side page data.
     try { await loadingTask.destroy(); } catch (e) { /* already released */ }

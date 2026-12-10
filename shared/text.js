@@ -481,6 +481,55 @@
   }
 
   /*
+   * Repair the reversed lam-alef of the Arabic definite article. Some PDF
+   * text layers (and the OCR of the same pages) store the article as alef,
+   * hamza-alef, lam instead of alef, lam, hamza-alef: "\u0627\u0623\u0644" where "\u0627\u0644\u0623"
+   * belongs. A hamza-alef never follows an alef inside an Arabic word, so the
+   * transposition is unambiguous. It fires only where the alef begins a word
+   * or follows a run of prefix letters (\u0648 \u0628 \u0641 \u0643 \u0644) that itself begins a word;
+   * a word-final letter before an alef is a different defect (a lost space)
+   * and is deliberately left alone. Characters are only moved, never added or
+   * removed, so the length is preserved; if it ever is not, the text comes
+   * back unchanged. Every substitution is reported to the optional audit
+   * callback so a run can be counted and reviewed instead of rewritten
+   * silently.
+   */
+  var ARABIC_LETTER = /[\u0621-\u064A\u0671-\u06D3\u0640]/;
+  var LAM_ALEF_PREFIX = /[\u0648\u0628\u0641\u0643\u0644]/;
+  function fixLamAlefOrder(text, audit) {
+    if (typeof text !== "string") return "";
+    if (text.indexOf("\u0627\u0623") < 0 && text.indexOf("\u0627\u0625") < 0 && text.indexOf("\u0627\u0622") < 0) return text;
+    var out = text.replace(/(\u0627)([\u0623\u0625\u0622])(\u0644)/g, function (m, alef, hamza, lam, offset, whole) {
+      var j = offset - 1;
+      var before;
+      if (j < 0) before = "";
+      else if (LAM_ALEF_PREFIX.test(whole.charAt(j))) {
+        var k = j;
+        while (k > 0 && LAM_ALEF_PREFIX.test(whole.charAt(k - 1))) k--;
+        before = k > 0 ? whole.charAt(k - 1) : "";
+      } else before = whole.charAt(j);
+      if (before !== "" && ARABIC_LETTER.test(before)) return m;
+      if (typeof audit === "function") {
+        audit({
+          offset: offset,
+          before: m,
+          after: alef + lam + hamza,
+          prev: offset > 0 ? whole.charAt(offset - 1) : "",
+          context: whole.slice(Math.max(0, offset - 20), offset + 20)
+        });
+      }
+      return alef + lam + hamza;
+    });
+    if (out.length !== text.length) {
+      if (typeof console !== "undefined" && console.debug) {
+        console.debug("ReadAloud: lam-alef repair skipped, the text length would have changed");
+      }
+      return text;
+    }
+    return out;
+  }
+
+  /*
    * Text of one PDF line from its positioned items. Some generators (for
    * example wkhtmltopdf) write Arabic as one presentation-form glyph per
    * item with the words left to right but the glyphs of each word in
@@ -832,11 +881,56 @@
         ordered = recs.map(function (r) { return r.q; });
       }
     }
+    // A zero-width glyph (a Devanagari ligature such as the ksha cluster) is often followed by a space glyph that
+    // only carries its advance: same x, and far wider than a real space on this line. That is not a word break.
+    // LibreOffice also writes a space glyph with no advance at all. Both are rare, so a cheap scan decides whether
+    // this line needs the median space width at all; a line without a candidate keeps its items untouched.
+    var hasCandidate = false;
+    for (var z0 = 0; z0 < ordered.length && !hasCandidate; z0++) {
+      var it0 = ordered[z0], s0 = it0.str || "";
+      if (!s0 || s0.trim() !== "" || !it0.transform) continue;
+      if (it0.width < 0.1) { hasCandidate = true; break; }
+      var pv0 = z0 > 0 ? ordered[z0 - 1] : null;
+      if (pv0 && pv0.transform && !pv0.width && Math.abs(pv0.transform[4] - it0.transform[4]) < 0.05 && it0.width > 0) hasCandidate = true;
+    }
+    if (hasCandidate) {
+      var spaceW = [];
+      for (var z2 = 0; z2 < ordered.length; z2++) {
+        var s2 = ordered[z2].str || "";
+        if (s2 && s2.trim() === "" && ordered[z2].width) spaceW.push(ordered[z2].width);
+      }
+      spaceW.sort(function (a, b) { return a - b; });
+      var medSpace = spaceW.length ? spaceW[Math.floor(spaceW.length / 2)] : 0;
+      var kept = null, prevK = null;
+      for (var z1 = 0; z1 < ordered.length; z1++) {
+        var it1 = ordered[z1], s1 = it1.str || "", pv1 = prevK;
+        if (s1 && s1.trim() === "" && it1.transform && medSpace > 0 && it1.width < 0.05 * medSpace) {
+          if (!kept) kept = ordered.slice(0, z1);
+          continue; // no advance at all: not a word break
+        }
+        if (s1 && s1.trim() === "" && pv1 && pv1.transform && it1.transform && !pv1.width &&
+            Math.abs(pv1.transform[4] - it1.transform[4]) < 0.05 && it1.width > 1.5 * medSpace) {
+          // The glyph keeps its place; the join must not put a space after it.
+          var clone1 = { str: pv1.str, transform: pv1.transform, width: pv1.width, height: pv1.height,
+            fontName: pv1.fontName, actualText: pv1.actualText, tightNext: true };
+          if (!kept) kept = ordered.slice(0, z1);
+          kept[kept.length - 1] = clone1; prevK = clone1;
+          continue;
+        }
+        if (kept) kept.push(it1);
+        prevK = it1;
+      }
+      if (kept) ordered = kept;
+    }
     var line = "";
     for (var k = 0; k < ordered.length; k++) {
       var cur = ordered[k];
       line += cur.str;
       var nx = k + 1 < ordered.length ? ordered[k + 1] : null;
+      if (cur.tightNext) continue; // the wide space was the advance of this glyph, not a word break
+      // A zero-width glyph (a Devanagari ligature) with the next item starting at the same x: the two overlap and
+      // belong to one cluster, so no space goes between them.
+      if (!cur.width && nx && nx.transform && cur.transform && Math.abs(nx.transform[4] - cur.transform[4]) < 0.05) continue;
       // Items that touch on the same baseline are pieces of one word (a ligature such as "ffi", a Devanagari cluster):
       // join them. Anything else keeps the single space between items.
       if (nx && touchesNext(cur, nx)) continue;
@@ -936,6 +1030,7 @@
     splitColumns: splitColumns,
     splitOnScriptSwitch: splitOnScriptSwitch,
     fixVisualOrderRtl: fixVisualOrderRtl,
+    fixLamAlefOrder: fixLamAlefOrder,
     continuesAcrossPages: continuesAcrossPages,
     foldMarks: foldMarks,
     lineFromItems: lineFromItems,
