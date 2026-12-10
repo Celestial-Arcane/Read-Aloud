@@ -563,7 +563,7 @@ function readFromWord(i, off) {
   truncatedAt = i;
   markFrom(i, start);
   engine.load(queue, i);
-  engine.play(i);
+  engine.play(); // load already positioned at the first part of sentence i
 }
 
 // Long file names must not grow the sticky status line: show a shortened name and keep the full text in the tooltip.
@@ -596,8 +596,13 @@ function updateProgress(st) {
     progressEl.textContent = lastSpeechError === "piper-failed" ? "Piper stopped (see the Piper note under Voice)." : "Speech error: " + lastSpeechError +
       (connNote.startsWith("The online voice stopped") ? " (see the voice notice)." : " — your system may have no speech voices installed.");
   } else {
+    // The label counts original sentences, not engine parts. One long sentence can be queued as
+    // several parts, and "Sentence 3 of 463" for a 77-sentence document would be wrong: sentenceIndex
+    // is the original sentence's index and sentences.length is the original count.
+    const sentNow = (typeof st.sentenceIndex === "number" ? st.sentenceIndex : st.index) + 1;
+    const sentTotal = sentences.length || st.total;
     progressEl.textContent = st.total
-      ? `Sentence ${Math.min(st.index + 1, st.total)} of ${st.total} — ${st.state}`
+      ? `Sentence ${Math.min(sentNow, sentTotal)} of ${sentTotal} — ${st.state}`
       : "";
   }
   const pct = st.total && st.state !== "idle" ? Math.round(Math.min(st.index + 1, st.total) / st.total * 100) : 0;
