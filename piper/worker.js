@@ -2553,12 +2553,14 @@
          Any failure - missing, wrong size, wrong checksum, network error - falls through to the next source, and the
          pinned Hugging Face file is always last, so a broken alternate can never stop a voice from loading. */
       var srcs = [], si;
-      for (si = 0; si < (alts || []).length; si++) if (alts[si] && alts[si].url) srcs.push({ url: alts[si].url, sha: alts[si].sha });
-      srcs.push({ url: url, sha: sha });
+      for (si = 0; si < (alts || []).length; si++) if (alts[si] && alts[si].url) srcs.push({ url: alts[si].url, sha: alts[si].sha, size: alts[si].size || 0 });
+      srcs.push({ url: url, sha: sha, size: size });
       var lastErr = null;
       function attempt(k) {
         if (k >= srcs.length) throw lastErr || new Error("no source could provide this voice");
-        return download(srcs[k].url, 0, voiceId, false, progBase, progTotal).then(function(bytes) {
+        /* The total the page shows is the size of the source being attempted, so the count reaches it whichever source answers; a fall-through to a bigger copy moves the total with it. */
+        var srcTotal = progBase + (srcs[k].size || (progTotal - progBase));
+        return download(srcs[k].url, 0, voiceId, false, progBase, srcTotal).then(function(bytes) {
           /* The model file is fully downloaded: tell the page that the checksum check (and the save after it) has started, so it can say "Verifying" instead of sitting at 100% silently. */
           if (/\.onnx$/.test(name)) self.postMessage({ phase: "verify", voiceId: voiceId });
           return sha256hex(bytes).then(function(h) {
@@ -2594,7 +2596,8 @@
   function loadVoice(id, allowNet) {
     if (sessions[id]) return sessions[id];
     var v = voiceInfo(id), file = id + ".onnx", jfile = id + ".onnx.json";
-    var grand = (v.jsonSize || 0) + (v.size || 0); /* combined download size: progress spans both files */
+    var dsize = (v.alts && v.alts.length && v.alts[0].size) ? v.alts[0].size : (v.size || 0); /* the copy tried first decides the size shown before anything is fetched */
+    var grand = (v.jsonSize || 0) + dsize; /* combined download size: progress spans both files */
     sessions[id] = opfsDir().then(function(dir) {
       return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id, v.jsonSha, allowNet, 0, grand).then(function(jres) {
         var jb = jres.bytes;
