@@ -2455,7 +2455,7 @@
     "en_GB-alba-medium": { path: "en/en_GB/alba/medium/en_GB-alba-medium", size: 63221984, jsonSize: 6295, sha: "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7", jsonSha: "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b" },
     "en_US-lessac-high": { path: "en/en_US/lessac/high/en_US-lessac-high", size: 113895201, jsonSize: 4883, sha: "4cabf7c3a638017137f34a1516522032d4fe3f38228a843cc9b764ddcbcd9e09", jsonSha: "db42b97d9859f257bc1561b8ed980e7fb2398402050a74ddd6cbec931a92412f" },
     "en_US-ryan-high": { path: "en/en_US/ryan/high/en_US-ryan-high", size: 120786792, jsonSize: 4166, sha: "b3990d7606e183ec8dbfba70a4607074f162de1a0c412e0180d1ff60bb154eca", jsonSha: "c6d3b98f08315cb4bebf0d49d50fc4ff491b503c64b940cd3d5ca28543b48011" },
-    "en_US-ljspeech-high": { path: "en/en_US/ljspeech/high/en_US-ljspeech-high", size: 114199011, jsonSize: 4970, sha: "5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a", jsonSha: "7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14" },
+    "en_US-ljspeech-high": { path: "en/en_US/ljspeech/high/en_US-ljspeech-high", size: 114199011, jsonSize: 4970, sha: "5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a", jsonSha: "7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14", alts: [{ size: 38911108, sha: "53dd5f3ebfb46ff26e43ff14ee5a871cf55c7d5ebfdfb034621bbda7368e12e5", url: "https://raw.githubusercontent.com/Celestial-Arcane/Read-Aloud/main/piper/voices/en_US-ljspeech-high.onnx" }] },
     "fr_FR-siwis-medium": { path: "fr/fr_FR/siwis/medium/fr_FR-siwis-medium", size: 63221984, jsonSize: 6369, sha: "b1d946fd68d0347155fa59bce0a018924abbef3c1561181db45ca463d83963ef", jsonSha: "3b3efdbcdcae930c40d8255527170ec5c87bf05e510b67f53d75fd028df40f43" }
   };
   var sessions = {};
@@ -2473,7 +2473,7 @@
     return dir.getFileHandle(name).then(function(h) {
       return h.getFile();
     }).then(function(f) {
-      if (f.size !== size) return null;
+      if (size && f.size !== size) return null; /* size 0 means a voice with alternates: the hash decides */
       return f.arrayBuffer();
     }, function() {
       return null;
@@ -2529,31 +2529,51 @@
     });
   }
   /* A stored file is used only when its size AND sha256 match the pinned values. A packaged voice (listed in packaged.js) is read from the extension package with the same checks and never written to OPFS. A network download runs only when the user pressed Download (allowNet): it is verified and then written; a mismatch is never saved, and nothing is written before both voice files verify (a cancel or failure leaves no partial file). */
-  function ensureFile(dir, name, url, size, voiceId, sha, allowNet, progBase, progTotal) {
-    return readStored(dir, name, size).then(function(b) {
+  function ensureFile(dir, name, url, size, voiceId, sha, allowNet, progBase, progTotal, alts) {
+    /* A voice may ship in more than one form (float and int8). Any accepted sha256 is valid, and the size is then
+       only a hint for the progress bar: a size check against one variant would reject the other. */
+    var expectSize = (alts && alts.length) ? 0 : size, okSha = function (h) { return h === sha || (alts || []).some(function (a) { return a && a.sha === h; }); };
+    return readStored(dir, name, expectSize).then(function(b) {
       if (!b) return null;
       return sha256hex(b).then(function(h) {
-        return h === sha ? new Uint8Array(b) : null;
+        return okSha(h) ? new Uint8Array(b) : null;
       });
     }).then(function(have) {
       if (have) return { bytes: have, fresh: false };
       if (PIPER_PACKAGED[voiceId]) {
-        return download(base + "voices/" + name, size, voiceId, true, progBase, progTotal).then(function(bytes) {
+        return download(base + "voices/" + name, expectSize, voiceId, true, progBase, progTotal).then(function(bytes) {
           return sha256hex(bytes).then(function(h) {
-            if (h !== sha) throw new Error("the voice file packaged with the extension does not match the expected checksum");
+            if (!okSha(h)) throw new Error("the voice file packaged with the extension does not match the expected checksum");
             return { bytes: bytes, fresh: false }; /* package is the source of truth: no OPFS copy */
           });
         });
       }
       if (!allowNet) throw new Error("voice not stored");
-      return download(url, size, voiceId, false, progBase, progTotal).then(function(bytes) {
-        /* The model file is fully downloaded: tell the page that the checksum check (and the save after it) has started, so it can say "Verifying" instead of sitting at 100% silently. */
-        if (/\.onnx$/.test(name)) self.postMessage({ phase: "verify", voiceId: voiceId });
-        return sha256hex(bytes).then(function(h) {
-          if (h !== sha) throw new Error("the downloaded file does not match the expected checksum, so nothing was saved");
-          return { bytes: bytes, fresh: true, dir: dir, name: name };
+      /* Alternate sources are tried first: a smaller or newer copy of the same voice, each pinned by its own sha256.
+         Any failure - missing, wrong size, wrong checksum, network error - falls through to the next source, and the
+         pinned Hugging Face file is always last, so a broken alternate can never stop a voice from loading. */
+      var srcs = [], si;
+      for (si = 0; si < (alts || []).length; si++) if (alts[si] && alts[si].url) srcs.push({ url: alts[si].url, sha: alts[si].sha });
+      srcs.push({ url: url, sha: sha });
+      var lastErr = null;
+      function attempt(k) {
+        if (k >= srcs.length) throw lastErr || new Error("no source could provide this voice");
+        return download(srcs[k].url, 0, voiceId, false, progBase, progTotal).then(function(bytes) {
+          /* The model file is fully downloaded: tell the page that the checksum check (and the save after it) has started, so it can say "Verifying" instead of sitting at 100% silently. */
+          if (/\.onnx$/.test(name)) self.postMessage({ phase: "verify", voiceId: voiceId });
+          return sha256hex(bytes).then(function(h) {
+            if (h !== srcs[k].sha) {
+              lastErr = new Error("the downloaded file does not match the expected checksum, so nothing was saved");
+              return attempt(k + 1);
+            }
+            return { bytes: bytes, fresh: true, dir: dir, name: name };
+          });
+        }).catch(function(e) {
+          lastErr = e;
+          return attempt(k + 1);
         });
-      });
+      }
+      return attempt(0);
     });
   }
   /* Persist the freshly downloaded copies. If a write fails (for example the storage quota is full), the entry
@@ -2579,7 +2599,7 @@
       return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id, v.jsonSha, allowNet, 0, grand).then(function(jres) {
         var jb = jres.bytes;
         var cfg = JSON.parse(new TextDecoder().decode(jb));
-        return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id, v.sha, allowNet, v.jsonSize || 0, grand).then(function(mres) {
+        return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id, v.sha, allowNet, v.jsonSize || 0, grand, v.alts).then(function(mres) {
           var mb = mres.bytes;
           /* Both files verified: only now persist freshly downloaded copies, so a cancel or failure mid-download leaves nothing behind. Packaged and already-stored copies write nothing. */
           var persist = persistFresh(dir, jres, mres, jfile, file, jb, mb);
