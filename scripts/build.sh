@@ -9,6 +9,6 @@ OUT="dist/readaloud-extension-v${VERSION}.zip"
 mkdir -p dist
 rm -f "$OUT"
 zip -r "$OUT" manifest.json shared content popup reader icons vendor piper README.md \
-  -x '*.DS_Store' >/dev/null
+  -x '*.DS_Store' -x 'piper/voices/*' -x '*.onnx' >/dev/null
 echo "Built $OUT"
 unzip -l "$OUT"
