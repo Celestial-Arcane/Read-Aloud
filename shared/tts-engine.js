@@ -170,7 +170,12 @@
           sentenceMap.push(i);
         });
       });
-      index = Math.min(Math.max(startIndex || 0, 0), Math.max(sentences.length - 1, 0));
+      // startIndex counts sentences, the queue counts parts: a sentence longer than the cap becomes
+      // several parts, so a sentence index has to be translated to the first part of that sentence.
+      // Without parts the two spaces are identical and this picks the same entry as before.
+      var start = Math.min(Math.max(startIndex || 0, 0), Math.max(raw.length - 1, 0));
+      for (var q = 0; q < sentenceMap.length; q++) { if (sentenceMap[q] === start) { start = q; break; } }
+      index = Math.min(start, Math.max(sentences.length - 1, 0));
       emit("state", getState());
     }
 
