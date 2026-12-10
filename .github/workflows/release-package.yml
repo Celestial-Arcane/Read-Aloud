@@ -1,0 +1,45 @@
+name: Attach the built package to the release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Build the distribution zip
+        run: sh scripts/build.sh
+      - name: Check the package before attaching it
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -eu
+          echo "files in dist:"
+          ls -l dist/*.zip
+          ZIP=$(ls dist/*.zip | head -1)
+          echo "package: $ZIP"
+          if ! unzip -l "$ZIP" | grep -q 'piper/shim.js'; then
+            echo "::error::The package is missing piper/shim.js, so Piper voices would not work from a zip install."
+            exit 1
+          fi
+          if ! unzip -l "$ZIP" | grep -q 'piper/worker.js'; then
+            echo "::error::The package is missing piper/worker.js, so Piper voices would not work from a zip install."
+            exit 1
+          fi
+          VER=$(unzip -p "$ZIP" manifest.json | sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' | head -1)
+          if [ "v$VER" != "$TAG" ]; then
+            echo "::error::The package says version $VER but the release tag is $TAG, so it is not the package this release is for."
+            exit 1
+          fi
+          echo "package ok: piper runtime present, version $VER matches $TAG"
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.zip --clobber
