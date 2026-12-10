@@ -762,7 +762,7 @@ function updateRecommendation(voices) {
   ++recoTok;
   if (!rec.voice || recoDismissed) { box.innerHTML = ""; delete box.dataset.recoKey; box.hidden = true; box.style.display = "none"; return; }
   const t = document.createElement("span"); t.style.flex = "1 1 100%";
-  t.textContent = "Optional: " + rec.voice.name + (rec.accentMapped ? " (British English accent, smaller download; US English Piper voices are in the voice list)" : "") + " runs on your device, but it needs a download of about " + (rec.voice.sizeMB || 63) + " MB before it can speak. Nothing downloads until you press Download now." + (voiceChoice().voice ? " Your current voice keeps working meanwhile." : "") + " ";
+  t.textContent = "Optional: " + rec.voice.name + (rec.accentMapped ? " (British English accent, smaller download; US English Piper voices are in the voice list)" : "") + " runs on your device, but it needs a one-time download before it can speak. Nothing downloads until you press Download now." + (voiceChoice().voice ? " Your current voice keeps working meanwhile." : "") + " ";
   const use = document.createElement("button"); use.type = "button"; use.textContent = "Choose " + rec.voice.name;
   const no = document.createElement("button"); no.type = "button"; no.textContent = "Not now";
   use.onclick = () => { const cur = window.speechSynthesis ? window.speechSynthesis.getVoices() : voices; const i = cur.findIndex((v) => v.voiceURI === rec.voice.voiceURI); if (i >= 0) { voiceSelect.value = String(i); voiceSelect.dispatchEvent(new Event("change")); } box.hidden = true; box.style.display = "none"; };
