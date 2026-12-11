@@ -13,7 +13,7 @@
   var unlockCtx = function(){ if(!ctx) ctx = new AudioContext(); if(ctx.state==="suspended") ctx.resume(); };
   /* Unlock audio inside the user click/key gesture, before any synthesis finishes. */
   document.addEventListener("click", function () { try { unlockCtx(); } catch (e) {} }, true); document.addEventListener("keydown", function () { try { unlockCtx(); } catch (e) {} }, true);
-  var EXPECT = { 'en_GB-alba-medium': [63221984, 6295, '1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7', 'ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b'], 'fr_FR-siwis-medium': [63221984, 6369, 'b1d946fd68d0347155fa59bce0a018924abbef3c1561181db45ca463d83963ef', '3b3efdbcdcae930c40d8255527170ec5c87bf05e510b67f53d75fd028df40f43'], 'en_US-lessac-high': [113895201, 4883, '4cabf7c3a638017137f34a1516522032d4fe3f38228a843cc9b764ddcbcd9e09', 'db42b97d9859f257bc1561b8ed980e7fb2398402050a74ddd6cbec931a92412f'], 'en_US-ryan-high': [120786792, 4166, 'b3990d7606e183ec8dbfba70a4607074f162de1a0c412e0180d1ff60bb154eca', 'c6d3b98f08315cb4bebf0d49d50fc4ff491b503c64b940cd3d5ca28543b48011'], 'en_US-ljspeech-high': [114199011, 4970, '5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a', '7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14'] }, EXPECT_ALT = { "en_US-ljspeech-high": [[38911108, "53dd5f3ebfb46ff26e43ff14ee5a871cf55c7d5ebfdfb034621bbda7368e12e5"]] }, allow = {}, okIds = {}; /* same sizes the worker checks; allow[id] is set only while the user's Download now is running */
+  var EXPECT = { 'en_GB-alba-medium': [63221984, 6295, '1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7', 'ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b'], 'fr_FR-siwis-medium': [63221984, 6369, 'b1d946fd68d0347155fa59bce0a018924abbef3c1561181db45ca463d83963ef', '3b3efdbcdcae930c40d8255527170ec5c87bf05e510b67f53d75fd028df40f43'], 'en_US-lessac-high': [113895201, 4883, '4cabf7c3a638017137f34a1516522032d4fe3f38228a843cc9b764ddcbcd9e09', 'db42b97d9859f257bc1561b8ed980e7fb2398402050a74ddd6cbec931a92412f'], 'en_US-ryan-high': [120786792, 4166, 'b3990d7606e183ec8dbfba70a4607074f162de1a0c412e0180d1ff60bb154eca', 'c6d3b98f08315cb4bebf0d49d50fc4ff491b503c64b940cd3d5ca28543b48011'], 'en_US-ljspeech-high': [114199011, 4970, '5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a', '7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14'] }, EXPECT_ALT = { "en_US-ljspeech-high": [[38911108, "53dd5f3ebfb46ff26e43ff14ee5a871cf55c7d5ebfdfb034621bbda7368e12e5"]] }, allow = {}, okIds = {}, residentGen = 0, residentOk = {}; /* same sizes the worker checks; allow[id] is set only while the user's Download now is running */
   /* A voice shipped inside the extension package (piper/voices/, listed in packaged.js) is available with no download; any other voice downloads only when the user presses Download now. OPFS copies left by older builds are still used when present. */ function isPackaged(id) { return !!(window.PIPER_PACKAGED && window.PIPER_PACKAGED[id]); } /* build-time list (piper/packaged.js): only voices actually shipped inside this package */
   var sessions = {}, ctx = null, cur = null, gen = 0, paused = false;
     var P = { pf: { started: 0, discarded: 0 } };
@@ -24,6 +24,14 @@
     ["onstart", "onend", "onerror", "onboundary"].forEach(function (k) { n[k] = function (e) { if (u[k]) u[k](e); }; }); return n; }
   /* Candidate (scratch): bounded FIFO look-ahead cache. cache holds at most LOOKAHEAD entries {key, p, job}, in look-ahead order; the first entry with a matching key is consumed (duplicate texts keep their own entry). */
   var LOOKAHEAD = 3, cache = []; P.pf = { hits: 0, misses: 0, discarded: 0, started: 0, maxCache: 0 };
+  /* Preload the stored voice when a document renders, so the first Play does not pay the
+     cold model load; drop it again once the tab has been hidden long enough. */
+  /* Shipping behaviour: preload when a document renders in a visible tab; drop the resident
+     model after DROP_MS hidden; re-preload on visible only if this tab has already played.
+     ?pdrop=<seconds> exists only so the drop window can be exercised without waiting five
+     minutes in a test; with no query string the shipping values are what you get. */
+  var DROP_MS = (function () { try { var m = /[?&]pdrop=(\d+)/.exec(location.search || ""); return m ? +m[1] * 1000 : 300000; } catch (e) { return 300000; } })();
+  var hasPlayed = false;
   window.__shimClearCache = function () { cache = []; };
   /* Finished-audio store (design choice, in memory only): decoded audio keyed by voiceId|text, kept across Stop/Play/Replay. LRU, bounded by entry count and decoded bytes; a voice's entries are cleared when that voice is removed, all on dispose. Audio is rate independent, so a replay applies the current rate. */
   var DONE_MAX = 16, DONE_BYTES = 24 * 1024 * 1024, done = new Map(), doneBytes = 0;
@@ -90,6 +98,72 @@
       bDl.onclick = function () { var v = piperVoice(); if (!v) return; startLoad(v); };
       bCx.onclick = function () { cancel(); };
       sel.addEventListener("change", onChange); sel.addEventListener("change", function () { var o = opt(); sel.title = o ? o.textContent : ""; });
+      function doPreload() {
+        if (window.__preloadFired) return;
+        window.__preloadFired = true;
+        var pids = Object.keys(EXPECT || {}), pi = 0;
+        (function pnext() {
+          if (pi >= pids.length) return;
+          var pid2 = pids[pi++];
+          verifyResident(pid2).then(function (alive) { return alive ? storedOk(pid2) : false; }).then(function (ok) {
+            if (!ok) { pnext(); return; }
+            wload(pid2).then(function () { loadedIds[pid2] = true; }, function () {});
+          }, pnext);
+        })();
+      }
+      function armVisiblePreload() {
+        if (window.__visArmed) return;
+        window.__visArmed = true;
+        var h = function () {
+          if (document.visibilityState !== "visible") return;
+          document.removeEventListener("visibilitychange", h); window.__visArmed = false;
+          try { doPreload(); } catch (e) {}
+        };
+        document.addEventListener("visibilitychange", h);
+      }
+      window.addEventListener("ra-doc-loaded", function () {
+        if (document.visibilityState !== "visible") { armVisiblePreload(); return; }
+        try { doPreload(); } catch (e) {}
+      });
+      /* Drop the resident model after the tab has been hidden for DROP_MS.
+         Never while playing, paused mid-sentence, synthesizing, or with work queued. */
+      {
+        var dropTimer = null;
+        var cancelDrop = function () { if (dropTimer) { clearTimeout(dropTimer); dropTimer = null; } };
+        var busyNow = function () { return !!(cur || paused || running || (waiting && waiting.length > 0) || (wcb && Object.keys(wcb).length > 0)); };
+        var dropModel = function () {
+          if (busyNow()) return false;                     /* re-checked at fire time, not only at hide time */
+          try { piperDispose(); } catch (e) {}             /* ORT session, worker, cache, queued jobs, audio context */
+          loadedIds = {}; okIds = {}; residentGen++; residentOk = {};   /* the panel must stop claiming the voice is loaded */
+          var w = wcb; wcb = {};                           /* nothing may hang on a worker that is gone */
+          Object.keys(w).forEach(function (k) { try { w[k].rej(new Error("stale")); } catch (e) {} });
+          window.__preloadFired = false;                   /* so a later visible tab can preload again */
+         
+          state = "idle"; if (box) { try { box.hidden = true; } catch (e) {} }
+          return true;
+        };
+        /* Arming is never conditional: a tab hidden while its preload is still in flight must
+           still get a timer, or it keeps its model for the life of the session. The fire-time
+           guard decides whether to drop or to wait another window. */
+        var armDrop = function () {
+          cancelDrop();
+          dropTimer = setTimeout(fireDrop, DROP_MS);
+        };
+        var fireDrop = function () {
+          dropTimer = null;
+          if (document.visibilityState === "visible") return;
+          if (busyNow()) { armDrop(); return; }        /* still playing or synthesizing: keep the intent */
+          try { dropModel(); } catch (e) {}
+        };
+        document.addEventListener("visibilitychange", function () {
+          if (document.visibilityState === "visible") {
+            cancelDrop();
+            if (!worker && hasPlayed && !busyNow()) { window.__preloadFired = false; try { doPreload(); } catch (e) {} }
+            return;
+          }
+          armDrop();
+        });
+      }
       lastSys = null; var o0 = opt(); if (o0 && !isPiper() && /, local\)$/.test(o0.textContent)) lastSys = sel.value;
     }
     function opt() { return sel && sel.options[sel.selectedIndex]; }
@@ -99,6 +173,21 @@
     function show(m, o) { noteSeq++; box.hidden = false; box.classList.toggle("credit-only", !!(o && o.creditOnly)); txt.hidden = !!(o && o.creditOnly); txt.textContent = m; det.hidden = !(o && o.credit); if (o && o.credit) { dtx.textContent = o.credit; det.open = false; } bar.hidden = !(o && o.bar); bDl.hidden = !(o && o.dl); bCx.hidden = !(o && o.cx); bCx.textContent = (o && o.bar) ? "Cancel" : "Not now"; /* Cancel only while a download or load is running; otherwise the same button just declines Piper */ bRm.hidden = !(o && o.rm); }
     function showCreditOnly(v) { show("", { credit: v.credit, creditOnly: true }); }
     function opfs() { return navigator.storage.getDirectory().then(function (r) { return r.getDirectoryHandle("piper", { create: true }); }); }
+    /* Residency is established where a model is loaded, not per sentence: one stat, memoized
+       against a generation counter that the drop and remove paths bump. */
+    function verifyResident(id) {
+      if (residentOk[id] === residentGen) return Promise.resolve(true);
+      var g = residentGen;
+      var wasResident = !!okIds[id];
+      return storedSize(id).then(function (sz) {
+        if (sz > 0) { residentOk[id] = g; return true; }
+        if (wasResident) {                       /* only a voice we believed was loaded can be "lost" */
+          delete okIds[id]; loadedIds[id] = false;
+        }
+        residentOk[id] = -1;
+        return false;
+      });
+    }
     function storedSize(id) { return opfs().then(function (d) { return d.getFileHandle(id + ".onnx").then(function (h) { return h.getFile(); }).then(function (f) { return f.size; }); }).catch(function () { return 0; }); }
     function fileSize(d, n) { return d.getFileHandle(n).then(function (h) { return h.getFile(); }).then(function (f) { return f.size; }).catch(function () { return -1; }); }
     var hashMemo = {};
@@ -154,7 +243,7 @@
           try { window.dispatchEvent(new CustomEvent("ra-piper-removed", { detail: { piperId: pid } })); } catch (e3) {} /* this page's own list */
         }, function () {}); };
         sweep(); setTimeout(sweep, 150); setTimeout(sweep, 1600); setTimeout(sweep, 9200); } }
-    function killWork() { allow = {}; okIds = {}; if (window.__shimAbort) window.__shimAbort(); if (window.__shimClearCache) window.__shimClearCache(); if (worker) { worker.terminate(); worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); killPending(); loadedIds = {}; }
+    function killWork() { allow = {}; okIds = {}; residentGen++; residentOk = {}; if (window.__shimAbort) window.__shimAbort(); if (window.__shimClearCache) window.__shimClearCache(); if (worker) { worker.terminate(); worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); killPending(); loadedIds = {}; }
     function disposeAll() { killWork(); }
     function busy() { return !!cur || running || waiting.length; }
     document.addEventListener("DOMContentLoaded", init); setTimeout(init, 500); setTimeout(function () { init(); if (sel && isPiper()) onChange(); }, 1500);
@@ -246,13 +335,14 @@
       function markStale() { if (!staleCounted) { staleCounted = true; P.lifecycle.staleChunkDropped++; } }
       function live() { if (my !== gen || terminal || !cur || cur.my !== my) { markStale(); return false; } return true; }
       function seg(i) {
+        hasPlayed = true;
         if (!live()) return Promise.resolve();
         if (paused) { P.lifecycle.pausedPlayBlocked++; cur.resumeChunk = function () { seg(i).catch(fail); }; return Promise.resolve(); }
         if (i !== expectedIdx) { P.lifecycle.unexpectedChunkIdx++; return Promise.resolve(); }
         var pt = parts[i], last = i === parts.length - 1; cur.idx = i;
         return gate(u.voice).then(function () { if (!live()) throw new Error("stale"); var p = getWav(u.voice.piperId, pt); if (i === 0) flushPf(); return p; }).then(function (wav) {
           if (!live()) return;
-          return getBuf(itemKey(u.voice.piperId, pt), wav).then(function (buf) {
+          return Promise.resolve().then(function () { return getBuf(itemKey(u.voice.piperId, pt), wav); }).then(function (buf) {
             if (!live()) return;
             function play() {
             if (!live()) return;
@@ -270,7 +360,7 @@
           });
         });
       }
-      function fail(e) { if (e && e.message === "stale") { markStale(); return; } if (my !== gen || terminal) { markStale(); return; } terminal = true; P.lifecycle.errors++; if (my === gen) { awaitingGet = false; pendingPf = null; waitStop(); } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed", notstored: true }); return; } if (e && e.message === "stale") return; UI.fail("Piper stopped: " + String(e && e.message || e).slice(0, 80) + "."); ev("error", String(e && e.message || e)); if (u.onerror) u.onerror({ error: "piper-failed" }); }
+      function fail(e) { if (e && e.message === "stale") { markStale(); return; } if (my !== gen || terminal) { markStale(); return; } terminal = true; P.lifecycle.errors++; if (my === gen) { awaitingGet = false; pendingPf = null; waitStop(); } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed", notstored: true, message: "the voice is not stored yet" }); return; } if (e && e.message === "stale") return; var msg = String(e && e.message || e).slice(0, 120); UI.fail("Piper stopped: " + msg.slice(0, 80) + "."); ev("error", msg); if (u.onerror) u.onerror({ error: "piper-failed", message: msg }); }
       seg(0).catch(fail);
     },
     prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,

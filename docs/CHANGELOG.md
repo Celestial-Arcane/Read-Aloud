@@ -1,3 +1,12 @@
+## 1.0.50 (2026-12-11) - Piper voice preloaded, download failures say why
+
+- Reader: the selected Piper voice starts downloading as soon as a reader page opens, in every open reader tab, instead of only when Play is pressed. The note under the player shows the progress; Play starts as soon as the file is there and verified.
+- Reader: when a voice download fails, the note now names the real cause - the HTTP status, an incomplete transfer, or a checksum mismatch - and the status line keeps that cause ("Piper stopped: ... Pick a voice to continue.") until another voice is picked. Before, the note showed a generic failure and the status line could be overwritten by an unrelated error.
+- Voice source: the alternate copy of the LJSpeech voice is pinned to the commit that added it instead of to the branch name, so the URL keeps serving the same file.
+
+- Tests: unit suite 170/170 on the final tree. Download test on the built package with an empty voice store (Firefox ESR): the pinned alternate URL served 38,911,108 bytes, sha256 53dd5f3e, first audio 2,460 ms; with that source made unavailable, the Hugging Face copy served 114,199,011 bytes, sha256 5d4f08ba, first audio 3,347 ms, audio confirmed in the page rather than only a successful response. Failure drill with a truncated model served under its full length: the note said the checksum did not match, nothing was stored, no audio was produced, and the reader stayed usable.
+- Limit: the failure drill used a local server in place of Hugging Face; a real network drop mid-download was not tested. No physical phone check.
+
 ## 1.0.28 (2026-11-26) - Firefox local-file message
 
 - Fix: in Firefox, the popup on a local file:// tab no longer suggests the Chromium "Allow access to file URLs" setting. It says: "This page can't read local files in Firefox. Open the file in the PDF / text reader above instead." Chromium and Brave keep the file-access message. Both now point to the reader button above the message (it said "below").

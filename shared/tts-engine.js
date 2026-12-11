@@ -103,11 +103,15 @@
         speakCurrent();
       };
       utter.onerror = function (e) {
+        // A Piper voice failure carries the cause the user can act on. Report it before the stale-utterance
+        // guard: the shim falls back to another voice itself, which supersedes this utterance, and the cause
+        // would otherwise be dropped while only the fallback's own error reached the UI.
+        if (e && e.error === "piper-failed") emit("voiceError", { error: "piper-failed", message: (e && e.message) || null, stale: mySeq !== utterSeq });
         if (e && (e.error === "interrupted" || e.error === "canceled")) return;
         // A real failure (e.g. no voices on this system): reset to idle so
         // the UI does not get stuck pretending to play.
         stopInternal();
-        emit("error", { error: (e && e.error) || "unknown", state: getState() });
+        emit("error", { error: (e && e.error) || "unknown", message: (e && e.message) || null, state: getState() });
         emit("state", getState());
       };
       currentUtter = utter; // retain: Chrome can GC unreferenced live utterances
