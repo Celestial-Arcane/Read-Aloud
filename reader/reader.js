@@ -36,6 +36,7 @@ const voiceDropdown = VoiceDropdown.attach(voiceSelect, {
 let sentences = [];
 let sentenceEls = [];
 let lastSpeechError = null;
+let lastSpeechMessage = null; // the cause the failing path itself reported (Piper carries one)
 let savedVoiceURI = null;
 let autoVoiceURI = null; // default Piper pick (model already downloaded): used for this view only, never saved
 let voiceTouched = false; // the user changed the voice by hand in this view
@@ -556,7 +557,7 @@ function readFromWord(i, off) {
   const start = RAText.wordStartAt(sentences[i], off);
   // Click after the last word: begin with the next sentence.
   if (start < 0) { if (i + 1 < sentences.length) playFullFrom(i + 1); return; }
-  lastSpeechError = null;
+  lastSpeechError = null; lastSpeechMessage = null;
   if (start === 0) { playFullFrom(i); return; }
   const queue = sentences.slice();
   queue[i] = sentences[i].slice(start);
@@ -593,7 +594,9 @@ function updateProgress(st) {
   progressEl.removeAttribute("title");
   if (st.state === "idle" && lastSpeechError) {
     setCollapsed(false); // the status line is hidden while collapsed: show the error
-    progressEl.textContent = lastSpeechError === "piper-failed" ? "Piper stopped (see the Piper note under Voice)." : "Speech error: " + lastSpeechError +
+    progressEl.textContent = lastSpeechError === "piper-failed"
+      ? (lastSpeechMessage ? "Piper stopped: " + lastSpeechMessage + ". Pick a voice to continue." : "Piper stopped (see the Piper note under Voice).")
+      : "Speech error: " + lastSpeechError +
       (connNote.startsWith("The online voice stopped") ? " (see the voice notice)." : " — your system may have no speech voices installed.");
   } else {
     // The label counts original sentences, not engine parts. One long sentence can be queued as
@@ -718,6 +721,7 @@ async function handleFile(file) {
     updateProgress(engine.getState());
     const tailMsg = startAt > 0 ? `resumed at ${startAt + 1} of ${sentences.length}. Press Play.` : `${sentences.length} sentences. Press Play.`;
     setFileStatus(`Loaded ${file.name}: ${tailMsg}`, `Loaded ${shortName(file.name)}: ${tailMsg}`);
+    try { window.dispatchEvent(new CustomEvent("ra-doc-loaded")); } catch (e) {}
   } catch (e) {
     // Superseded or cancelled: the newer load (or the Cancel handler) owns the
     // UI and the shared recognition worker. Tearing it down here could kill
@@ -910,7 +914,7 @@ document.getElementById("play-toggle").addEventListener("click", () => {
   if (stNow.state === "paused") { if (playbackAllowed()) engine.resume(); return; } // gated like old Play: unavailable voice blocks with the notice, never switches voice
   if (!sentences.length) return; // no document loaded yet: nothing to play
   if (!playbackAllowed()) return;
-  lastSpeechError = null;
+  lastSpeechError = null; lastSpeechMessage = null;
   if (truncatedAt >= 0 && stNow.state === "idle") { const k = truncatedAt; truncatedAt = -1; clearMark(); engine.load(sentences, k); }
   engine.play();
 });
@@ -1008,8 +1012,16 @@ engine.on("end", (st) => {
   // Read to the end: a reload starts from the top again, not from the last sentence.
   if (currentFileKey && sentences.length) RAStore.savePosition(currentFileKey, 0);
 });
+engine.on("voiceError", (e) => {
+  // The voice itself failed (Piper). Keep its cause even when the failure superseded its own utterance.
+  if (e && e.error === "piper-failed") { lastSpeechError = "piper-failed"; lastSpeechMessage = e.message || null; }
+});
 engine.on("error", (e) => {
+  // A Piper voice fails with its own cause. A generic native error can arrive after it (the shim keeps a
+  // native synthesiser underneath for pause/resume), and it must not overwrite the cause the user can act on.
+  if (lastSpeechError === "piper-failed" && e.error !== "piper-failed") { updateProgress(e.state || engine.getState()); return; }
   lastSpeechError = e.error || "unknown";
+  lastSpeechMessage = e.error === "piper-failed" ? (e.message || null) : null;
   const cur = voiceChoice().voice;
   if (cur && cur.localService === false && e.error !== "piper-failed") {
     connNote = "The online voice stopped (connection problem or the voice service is unavailable). Position kept: " +
