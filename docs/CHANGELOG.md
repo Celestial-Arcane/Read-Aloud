@@ -1,3 +1,12 @@
+## 1.0.51 (2026-12-12) - A paused hidden tab gives its voice model back
+
+- Reader: a tab that is paused and hidden for more than 300 seconds now releases the Piper voice model instead of holding it. That returns the memory a resident model takes (roughly 200 to 400 MB) and costs about 2.4 seconds when you come back and press Play, because the sentence restarts from its beginning on a fresh worker. A tab that is playing, or paused and still visible, keeps its model exactly as before: only a tab that is paused and stays hidden past 300 seconds is affected.
+- Reader: the release is a clean stop. The paused sentence is stopped and cleared the same way Stop does it, so Play after a release restarts the sentence instead of doing nothing, and no half-open audio source is left behind.
+- Reader: a context promise rejected by a release no longer surfaces as an unhandled "AudioContext is closed" error.
+
+- Tests: unit suite 170/170. Firefox ESR, one core, drop window shortened to 2 s for the drill: paused and hidden past the window, the worker was terminated (created 1, terminated 1), and Play after returning produced audio at 2,363 / 2,399 / 2,469 ms across three cycles, flat, with exactly one worker alive at each point and the reader advancing to the next sentence. Pausing at 120, 250 and 400 ms after Play all resumed with audio and no error. A second, independent harness on the same file passed the decode-instant, rapid pause/resume and synthesis-in-flight cases with zero unhandled rejections across eight cycles.
+- Limit: the drills ran with the drop window at 2 seconds; the shipping 300-second window itself was not timed end to end. One core, Firefox only, no physical phone check.
+
 ## 1.0.50 (2026-12-11) - Piper voice preloaded, download failures say why
 
 - Reader: the selected Piper voice starts downloading as soon as a reader page opens, in every open reader tab, instead of only when Play is pressed. The note under the player shows the progress; Play starts as soon as the file is there and verified.
