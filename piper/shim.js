@@ -10,12 +10,15 @@
     ,{ name: "Piper Ryan", lang: "en-US", voiceURI: "piper:en_US-ryan-high", localService: true, default: false, optIn: true, noRecommend: true, high: true, sizeMB: 121, piperId: "en_US-ryan-high", credit: "Voice data: RyanSpeech dataset (kaggle.com/datasets/roholazandie/ryanspeech), licensed CC BY-NC-SA 4.0 (creativecommons.org/licenses/by-nc-sa/4.0/) per the voice model card: non-commercial use only. Trained from scratch per the card." }
     ,{ name: "Piper LJSpeech", lang: "en-US", voiceURI: "piper:en_US-ljspeech-high", localService: true, default: false, optIn: true, high: true, sizeMB: 114, piperId: "en_US-ljspeech-high", credit: "Voice data: LJ Speech dataset (keithito.com/LJ-Speech-Dataset), public domain per the voice model card. Trained from scratch per the card." }
   ];
-  var unlockCtx = function(){ if(!ctx) ctx = new AudioContext(); if(ctx.state==="suspended") ctx.resume(); };
+  /* Context promises are caught on purpose: a release closes the context, and a resume or suspend that
+     was still pending then rejects with InvalidStateError. That is expected noise, not a failure. */
+  var quiet = function (p) { if (p && typeof p.catch === "function") p.catch(function () {}); return p; };
+  var unlockCtx = function(){ if(!ctx) ctx = new AudioContext(); if(ctx.state==="suspended") quiet(ctx.resume()); };
   /* Unlock audio inside the user click/key gesture, before any synthesis finishes. */
   document.addEventListener("click", function () { try { unlockCtx(); } catch (e) {} }, true); document.addEventListener("keydown", function () { try { unlockCtx(); } catch (e) {} }, true);
   var EXPECT = { 'en_GB-alba-medium': [63221984, 6295, '1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7', 'ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b'], 'fr_FR-siwis-medium': [63221984, 6369, 'b1d946fd68d0347155fa59bce0a018924abbef3c1561181db45ca463d83963ef', '3b3efdbcdcae930c40d8255527170ec5c87bf05e510b67f53d75fd028df40f43'], 'en_US-lessac-high': [113895201, 4883, '4cabf7c3a638017137f34a1516522032d4fe3f38228a843cc9b764ddcbcd9e09', 'db42b97d9859f257bc1561b8ed980e7fb2398402050a74ddd6cbec931a92412f'], 'en_US-ryan-high': [120786792, 4166, 'b3990d7606e183ec8dbfba70a4607074f162de1a0c412e0180d1ff60bb154eca', 'c6d3b98f08315cb4bebf0d49d50fc4ff491b503c64b940cd3d5ca28543b48011'], 'en_US-ljspeech-high': [114199011, 4970, '5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a', '7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14'] }, EXPECT_ALT = { "en_US-ljspeech-high": [[38911108, "53dd5f3ebfb46ff26e43ff14ee5a871cf55c7d5ebfdfb034621bbda7368e12e5"]] }, allow = {}, okIds = {}, residentGen = 0, residentOk = {}; /* same sizes the worker checks; allow[id] is set only while the user's Download now is running */
   /* A voice shipped inside the extension package (piper/voices/, listed in packaged.js) is available with no download; any other voice downloads only when the user presses Download now. OPFS copies left by older builds are still used when present. */ function isPackaged(id) { return !!(window.PIPER_PACKAGED && window.PIPER_PACKAGED[id]); } /* build-time list (piper/packaged.js): only voices actually shipped inside this package */
-  var sessions = {}, ctx = null, cur = null, gen = 0, paused = false;
+  var sessions = {}, ctx = null, cur = null, gen = 0, paused = false, releasedPaused = null;
     var P = { pf: { started: 0, discarded: 0 } };
   function ev() {}
   P.lifecycle = { duplicateLifecycleEvent: 0, staleChunkDropped: 0, pausedPlayBlocked: 0, unexpectedChunkIdx: 0, starts: 0, ends: 0, errors: 0 };
@@ -126,11 +129,19 @@
         try { doPreload(); } catch (e) {}
       });
       /* Drop the resident model after the tab has been hidden for DROP_MS.
-         Never while playing, paused mid-sentence, synthesizing, or with work queued. */
+         Never while playing or synthesizing, and never with work queued. A paused tab is
+         released too: the teardown stops the paused sentence cleanly, so nothing is left
+         holding the model and the next Play starts a fresh one. */
       {
         var dropTimer = null;
         var cancelDrop = function () { if (dropTimer) { clearTimeout(dropTimer); dropTimer = null; } };
-        var busyNow = function () { return !!(cur || paused || running || (waiting && waiting.length > 0) || (wcb && Object.keys(wcb).length > 0)); };
+        /* A paused sentence is not work in flight. While paused, cur is still set and the look-ahead may
+           still hold a worker call, so a paused tab is not busy at all: releasing it is the point, and the
+           teardown in piperDispose stops the sentence cleanly and rejects anything still waiting. */
+        var busyNow = function () {
+          if (paused) return false;
+          return !!(cur || running || (waiting && waiting.length > 0) || (wcb && Object.keys(wcb).length > 0));
+        };
         var dropModel = function () {
           if (busyNow()) return false;                     /* re-checked at fire time, not only at hide time */
           try { piperDispose(); } catch (e) {}             /* ORT session, worker, cache, queued jobs, audio context */
@@ -287,7 +298,10 @@
   window.__shimAbort = function () { epoch++; running = false; runJob = null; };
   function abortRunning() { if (!running) return; epoch++; running = false; runJob = null; if (worker) { try { worker.terminate(); } catch (e) {} worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); sessions = {}; P.pf.aborted = (P.pf.aborted || 0) + 1; ev("abort-running"); }
   function killPending() { var w = waiting; waiting = []; w.forEach(function (j) { j.rej(new Error("stale")); }); P.pf.skipped = (P.pf.skipped || 0) + w.length; }
-  var piperDispose = function () { done.clear(); doneBytes = 0; if (worker) { worker.terminate(); worker = null; } sessions = {}; cache = []; killPending(); if (ctx) { ctx.close(); ctx = null; } };
+  /* A release has to be a clean stop, not a silent one: the same teardown cancel performs, so a
+     sentence paused at the moment of release leaves no live source, no half-open buffer source and
+     no stale paused flag behind, and the next Play builds a fresh worker and a fresh context. */
+  var piperDispose = function () { if (paused && cur && cur.u) releasedPaused = cur.u; done.clear(); doneBytes = 0; gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (worker) { worker.terminate(); worker = null; } sessions = {}; cache = []; killPending(); if (ctx) { quiet(ctx.close()); ctx = null; } };
   /* The look-ahead for sentence N+1 is registered only after speak(N) has taken its own audio (cache hit or its job queued). Registered earlier it replaced the one cache slot, so the audio just prefetched for N was thrown away and every sentence was synthesized twice. */
   var awaitingGet = false, pendingPf = null;
   function flushPf() { awaitingGet = false; var p = pendingPf; pendingPf = null; if (p) doPrefetchList(p.texts, p.voice); }
@@ -354,7 +368,7 @@
               function advance() { if (!live()) return; expectedIdx = i + 1; if (!last) { waitStart(my); seg(i + 1).catch(fail); return; } terminal = true; P.lifecycle.ends++; ev("end"); cur = null; if (u.onend) u.onend({}); }
               if (paused) { P.lifecycle.pausedPlayBlocked++; cur.resumeChunk = advance; return; } advance();
             };
-            var go = ctx.state === "suspended" && !paused ? ctx.resume() : Promise.resolve(); P.ctxAtStart = ctx.state; if (paused) { ctx.suspend(); } src.start(); waitStop(); ev("start", { dur: buf.duration, part: i }); if (i === 0) { if (started) { P.lifecycle.duplicateLifecycleEvent++; } else { started = true; P.lifecycle.starts++; if (u.onstart) u.onstart({}); } }
+            var go = ctx.state === "suspended" && !paused ? quiet(ctx.resume()) : Promise.resolve(); P.ctxAtStart = ctx.state; if (paused) { quiet(ctx.suspend()); } src.start(); waitStop(); ev("start", { dur: buf.duration, part: i }); if (i === 0) { if (started) { P.lifecycle.duplicateLifecycleEvent++; } else { started = true; P.lifecycle.starts++; if (u.onstart) u.onstart({}); } }
             }
             play();
           });
@@ -366,11 +380,13 @@
     prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,
     __dbg: { cacheKeys: function () { return cache.map(function (e) { return e.key; }); }, waiting: function () { return waiting.map(function (j) { return { text: j.text, prefetch: j.prefetch }; }); }, running: function () { return running; }, done: function () { return { parents: Array.from(new Set(Array.from(done.keys()).map(parentKey))).length, keys: Array.from(done.keys()), bytes: doneBytes, maxEntries: DONE_MAX, maxBytes: DONE_BYTES }; }, P: P },
     /* A packaged voice (bundled build) counts as stored: the first-use recommendation auto-selects it instead of offering a download that no longer exists. */ piperStored: function (v) { return v && v.piperId ? (isPackaged(v.piperId) ? Promise.resolve(true) : UI.stored(v.piperId)) : Promise.resolve(false); },
-    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; killPending(); abortRunning(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") ctx.resume(); ev("cancel"); },
+    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; killPending(); abortRunning(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") quiet(ctx.resume()); ev("cancel"); },
     /* Live rate for the current Piper sentence: only the playback speed of the source changes (the audio and the cache are rate-independent). Returns false when there is no current Piper utterance or playback is paused, so the engine falls back to its existing restart. */
     setLiveRate: function (rate) { if (!cur || paused || !cur.u || !cur.u.voice || !cur.u.voice.piperId) return false; var r = Number(rate); if (!(r > 0)) return false; cur.u.rate = r; if (cur.src) { try { cur.src.playbackRate.value = r; } catch (e) { return false; } } P.pf.liveRate = (P.pf.liveRate || 0) + 1; return true; },
-    pause: function () { native.pause(); if (cur) { paused = true; if (ctx) ctx.suspend(); ev("pause"); } },
-    resume: function () { native.resume(); if (paused) { paused = false; if (ctx) ctx.resume(); var nextChunk = cur && cur.resumeChunk; if (nextChunk) { cur.resumeChunk = null; nextChunk(); } ev("resume"); } },
+    pause: function () { native.pause(); if (cur) { paused = true; if (ctx) quiet(ctx.suspend()); ev("pause"); } },
+    /* Resume after the session was released while paused: there is no live context or source left to
+       resume, so the sentence starts again from its beginning on a fresh worker instead of doing nothing. */
+    resume: function () { native.resume(); if (paused) { paused = false; if (ctx) quiet(ctx.resume()); var nextChunk = cur && cur.resumeChunk; if (nextChunk) { cur.resumeChunk = null; nextChunk(); } ev("resume"); return; } if (releasedPaused) { var u = releasedPaused; releasedPaused = null; ev("resume-restart"); try { this.speak(u); } catch (e) {} } },
     get speaking() { return !!cur || native.speaking; }, get pending() { return native.pending; }, get paused() { return paused || native.paused; },
     addEventListener: function () { return native.addEventListener.apply(native, arguments); }, removeEventListener: function () { return native.removeEventListener.apply(native, arguments); }
   };
