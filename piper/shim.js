@@ -274,14 +274,17 @@
     return { wait: wait, stored: storedOk, notStored: notStored, progress: progress, phase: phase, ready: ready, fail: fail, cancel: cancel, init: init, disposeIfPiperUnused: function () { if (worker) disposeAll(); window.__shimClearDone(); }, setName: function (n) { curName = n; } };
   })();
 
-  /* A pool of single-threaded workers: two of them when the machine has four or more
-     cores, exactly one below that. The engine is single-threaded, so more workers only
-     contend; a second worker is what removes the long wait before a long sentence while
-     a short one plays. */
+  /* A pool of workers, but only where the engine really is single-threaded. An extension page
+     without SharedArrayBuffer (Firefox) runs the engine on one thread, so a second worker is
+     what removes the long wait before a long sentence while a short one plays. Where
+     SharedArrayBuffer exists (Chromium) the engine already uses several WASM threads, and a
+     second worker on top would oversubscribe the cores instead of speeding anything up, so the
+     pool stays at one worker there. */
   var POOL_MAX = 2, pool = [], poolRR = 0;
   function poolSize() {
     var hc = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 1;
-    return hc >= 4 ? POOL_MAX : 1;
+    var single = typeof SharedArrayBuffer === "undefined";
+    return (single && hc >= 4) ? POOL_MAX : 1;
   }
   var handleWMsg = function (e) { lastMsg = Date.now(); var m = e.data; if (m.ready) return; if (m.prog) { UI.progress(m.prog); return; } if (m.phase) { UI.phase(m.phase); return; } var cb = wcb[m.id]; delete wcb[m.id]; if (!cb) return; if (m.error) cb.rej(new Error(m.error)); else if (m.loaded) { P.loadInfo = { ms: m.ms, res: m.res }; cb.res(true); } else { P.pf.workerMs = m.ms; cb.res(new Blob([m.ab], { type: "audio/wav" })); } };
   var handleWErr = function (e) { P.workerError = String(e.message || e); console.log('WERR ' + e.message + ' | ' + e.filename + ':' + e.lineno + ':' + e.colno); var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("worker error: " + (e.message || "unknown"))); }); UI.fail("The Piper worker stopped (" + (e.message || "unknown error") + ")."); };
