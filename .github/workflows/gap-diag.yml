@@ -531,7 +531,7 @@ jobs:
               const src = fs.readFileSync(path.join(__dirname, "..", "piper/shim.js"), "utf8");
               assert.match(src, /var mid = busy\(\);[^]*?disposeAll\(\); state = "error"; var r = revert\(\); show\(m \+ "\. " \+ after\(r, mid\)/);
             });
-            REPLACEMENT_EOF
+          REPLACEMENT_EOF
             ( cd /tmp/$t && node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/beh-$t.tap 2>&1 )
             echo "EXIT=$?"
             grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/beh-$t.tap | cut -c1-200
