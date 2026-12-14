@@ -85,30 +85,64 @@ jobs:
             done
           done
 
+      - name: Stop cleanup at N=1 and N=2
+        run: |
+          set -u
+          for round in 1 2; do
+            for n in 1 2; do
+              echo "=== stop round $round, N=$n"
+              POOLN=$n DOC=$PWD/test/bench/fixture.txt timeout 300 node test/bench/gap-bench.js /tmp/pool stopclean "S${n}-R${round}" || echo "STOP RUN FAILED N=$n round=$round"
+            done
+          done
+
       - name: Summarise
         run: |
           set -u
           ls -l /tmp/lc-*.json || true
           python3 - <<'PY'
           import glob, json
+          def js(d, k):
+              v = d.get(k)
+              if isinstance(v, str):
+                  try: return json.loads(v)
+                  except Exception: return v
+              return v
           for f in sorted(glob.glob("/tmp/lc-*.json")):
               d = json.load(open(f))
-              pool = json.loads(d.get("pool") or "{}")
-              ev = json.loads(d.get("events") or "[]")
-              starts = [e for e in ev if e["ev"] == "start"]
-              ends = [e for e in ev if e["ev"] == "end"]
-              gaps = [round(starts[i + 1]["p"] - ends[i]["p"]) for i in range(min(len(starts), len(ends)) - 1)]
-              gaps_s = sorted(gaps) if gaps else []
-              print(json.dumps({
-                  "file": f, "spec": d.get("spec"), "finished": d.get("finished"),
-                  "final_progress": d.get("final_progress"), "pool_n": pool.get("n"),
-                  "workers_created": (json.loads(d.get("wk") or "{}") or {}).get("created"),
-                  "rms": d.get("rms"), "starts": len(starts), "ends": len(ends),
-                  "gaps_ms": gaps,
-                  "gap_median": gaps_s[len(gaps_s) // 2] if gaps_s else None,
-                  "gap_mean": round(sum(gaps) / len(gaps)) if gaps else None,
-                  "gap_max": max(gaps) if gaps else None,
-              }))
+              wk = js(d, "wk") or {}
+              row = {"file": f, "tag": d.get("tag"), "mode": d.get("mode"), "spec": d.get("spec"),
+                     "wall_ms": d.get("wall_ms"), "finished": d.get("finished"),
+                     "final_progress": d.get("final_progress"), "errors": js(d, "errors"),
+                     "rss_before": d.get("rss_before"), "rss_settled": d.get("rss_settled")}
+              if d.get("mode") == "pool":
+                  pool = js(d, "pool") or {}
+                  ev = js(d, "events") or []
+                  starts = [e for e in ev if e.get("ev") == "start"]
+                  ends = [e for e in ev if e.get("ev") == "end"]
+                  gaps = [round(starts[i + 1]["p"] - ends[i]["p"]) for i in range(min(len(starts), len(ends)) - 1)]
+                  gs = sorted(gaps)
+                  ct = d.get("click_t")
+                  row.update({"pool_n": pool.get("n"),
+                              "workers_created": wk.get("created"), "workers_killed": wk.get("killed"),
+                              "starts": len(starts), "ends": len(ends),
+                              "first_audio_ms": (starts[0]["p"] - ct) if (starts and ct) else None,
+                              "gaps_ms": gaps,
+                              "gap_median": gs[len(gs) // 2] if gs else None,
+                              "gap_mean": round(sum(gaps) / len(gaps)) if gaps else None,
+                              "gap_max": max(gaps) if gaps else None,
+                              "rms_n": len(js(d, "rms") or []), "rss_peak": d.get("rss_peak")})
+              else:
+                  row.update({"workers_created": wk.get("created"), "workers_killed": wk.get("killed"),
+                              "starts_before_stop": d.get("starts_before_stop"),
+                              "starts_after_stop": d.get("starts_after_stop"),
+                              "ends_after_stop": d.get("ends_after_stop"),
+                              "rms_before_stop": d.get("rms_before_stop"), "rms_after_stop": d.get("rms_after_stop"),
+                              "stop_click": d.get("stop_click"),
+                              "progress_before_stop": d.get("progress_before_stop"),
+                              "progress_after_stop": d.get("progress_after_stop"),
+                              "wk_before_stop": js(d, "wk_before_stop"), "wk_after_stop": js(d, "wk_after_stop"),
+                              "wk_settled": js(d, "wk_settled"), "rss_after_stop": d.get("rss_after_stop")})
+              print(json.dumps(row))
           PY
 
       - uses: actions/upload-artifact@v4
