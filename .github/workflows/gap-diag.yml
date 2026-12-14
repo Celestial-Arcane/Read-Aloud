@@ -306,16 +306,16 @@ jobs:
           "$CB" --version
       - name: The existing e2e file, verified browser
         run: |
-          set -u
+          set +e
           echo "E2E_BROWSER=$E2E_BROWSER"
-          timeout 420 node --test --test-force-exit --test-reporter=tap test/e2e.test.js > /tmp/e2e-cft.tap 2>&1; echo "EXIT=$?"
+          timeout 420 node --test --test-force-exit --test-reporter=tap test/e2e.test.js > /tmp/e2e-cft.tap 2>&1; echo "EXIT=$?"; true
           grep -E '^# (tests|pass|fail)|^ *not ok|^ok |error|Error|Could not find' /tmp/e2e-cft.tap | cut -c1-240
           echo "--- tail"
           tail -25 /tmp/e2e-cft.tap | cut -c1-200
       - name: The existing e2e file, default browser path
         run: |
-          set -u
-          env -u E2E_BROWSER timeout 300 node --test --test-force-exit --test-reporter=tap test/e2e.test.js > /tmp/e2e-default.tap 2>&1; echo "EXIT=$?"
+          set +e
+          env -u E2E_BROWSER timeout 300 node --test --test-force-exit --test-reporter=tap test/e2e.test.js > /tmp/e2e-default.tap 2>&1; echo "EXIT=$?"; true
           grep -E '^# (tests|pass|fail)|^ *not ok|Cannot find|ls:|ENOENT|error' /tmp/e2e-default.tap | cut -c1-240
           echo "--- tail"
           tail -15 /tmp/e2e-default.tap | cut -c1-200
