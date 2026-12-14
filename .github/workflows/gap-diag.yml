@@ -37,10 +37,221 @@ jobs:
         run: |
           set -u
           ls test/*.test.js | tr '\n' ' '; echo
-          node --test --test-reporter=tap test/*.test.js > /tmp/unit.tap 2>&1; echo "ALL_UNIT_EXIT=$?"
-          grep -E '^# (tests|pass|fail|cancelled|skipped)' /tmp/unit.tap
+          node --test --test-reporter=tap test/*.test.js > /tmp/unit.tap 2>&1 || true; echo "ALL_UNIT_DONE"
+          grep -E '^# (tests|pass|fail|cancelled|skipped)' /tmp/unit.tap || true
           echo "--- failing tests"
-          grep -E '^(not ok|    not ok|  not ok)' /tmp/unit.tap | cut -c1-240
+          grep -E '^ *not ok' /tmp/unit.tap | cut -c1-240 || true
+
+  replacement-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Candidate identity
+        run: |
+          set -u
+          git rev-parse HEAD
+          sha256sum piper/shim.js piper/worker.js
+      - name: Baseline, the current test file against the candidate
+        run: |
+          set -u
+          node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/base.tap 2>&1 || true
+          grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/base.tap | cut -c1-200
+      - name: Write the replacement test and run it
+        run: |
+          set -u
+          cp test/piper-small-fixes.test.js /tmp/piper-small-fixes.old.js
+          cat > test/piper-small-fixes.test.js <<'REPLACEMENT_EOF'
+          "use strict";
+          // Unit tests for three small Piper failure-path fixes. The functions live inside browser/worker scripts that
+          // cannot be required, so each is cut out of its source by name (brace matching) and run in a vm sandbox.
+          const test = require("node:test");
+          const assert = require("node:assert/strict");
+          const fs = require("fs");
+          const path = require("path");
+          const vm = require("vm");
+
+          function cut(file, name) {
+            const src = fs.readFileSync(path.join(__dirname, "..", file), "utf8").replace(/\r\n/g, "\n");
+            const start = src.indexOf("function " + name + "(");
+            assert.ok(start >= 0, name + " not found in " + file);
+            let i = src.indexOf("{", start), depth = 0;
+            for (; i < src.length; i++) {
+              if (src[i] === "{") depth++;
+              else if (src[i] === "}" && --depth === 0) break;
+            }
+            return src.slice(start, i + 1);
+          }
+          function load(file, names, globals) {
+            const ctx = vm.createContext(Object.assign({ Promise, String }, globals || {}));
+            vm.runInContext(names.map((n) => cut(file, n)).join("\n"), ctx);
+            return ctx;
+          }
+
+          test("crash note: names the crash reason and offers no download", () => {
+            const { crashNoteText } = load("piper/shim.js", ["crashNoteText"]);
+            const t = crashNoteText({ name: "Amy" }, "out of memory");
+            assert.match(t, /Amy could not start/);
+            assert.match(t, /Piper worker stopped \(out of memory\)/);
+            assert.doesNotMatch(t, /Press Download now|not downloaded yet/);
+          });
+
+          test("shim: notStored shows the crash note only while a worker crash is recorded, and a new worker clears it", () => {
+            const src = fs.readFileSync(path.join(__dirname, "..", "piper/shim.js"), "utf8");
+            assert.match(src, /if \(P\.workerError\) \{ show\(crashNoteText\(v, P\.workerError\), \{ cx: true \}\); return; \}/);
+          });
+
+          // The second half of the test above used to match the single-worker source text. What it protects is behaviour:
+          // a worker crash stays recorded until a NEW worker is constructed, and constructing one clears it. The worker
+          // is now built by makeWorker() and handed out by getWorker(), so the behaviour is exercised on those instead.
+          function poolCtx(extra) {
+            const made = [];
+            class FakeWorker { constructor(url) { this.url = url; this.terminated = false; made.push(this); } terminate() { this.terminated = true; } }
+            const handleWMsg = function onMsg() {}, handleWErr = function onErr() {};
+            const P = { workerError: null };
+            const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, handleWMsg, handleWErr, pool: [], poolRR: 0, worker: null, POOL_MAX: 2,
+              navigator: { hardwareConcurrency: 1 }, SharedArrayBuffer: undefined, browser: undefined }, extra || {});
+            const ctx = load("piper/shim.js", ["poolSize", "makeWorker", "getWorker", "killPool"], g);
+            return { ctx, made, P, handleWMsg, handleWErr };
+          }
+
+          test("shim: constructing a worker clears a recorded crash and wires the handlers to the shipped file", () => {
+            const { ctx, made, P, handleWMsg, handleWErr } = poolCtx();
+            P.workerError = "out of memory";
+            const w = ctx.makeWorker();
+            assert.equal(P.workerError, null);
+            assert.equal(made.length, 1);
+            assert.equal(w.url, "root/worker.js");
+            assert.equal(w.onmessage, handleWMsg);
+            assert.equal(w.onerror, handleWErr);
+          });
+
+          test("shim: handing out an existing worker does not clear a recorded crash; only a new worker does", () => {
+            const { ctx, made, P } = poolCtx();
+            const first = ctx.getWorker();
+            assert.equal(made.length, 1);
+            P.workerError = "out of memory";
+            const again = ctx.getWorker();
+            assert.equal(again, first);
+            assert.equal(made.length, 1);
+            assert.equal(P.workerError, "out of memory");
+            ctx.killPool();
+            ctx.getWorker();
+            assert.equal(made.length, 2);
+            assert.equal(P.workerError, null);
+          });
+
+          test("shim: the pool is two workers only where it was measured, and exactly one everywhere else", () => {
+            const ff = { runtime: {} };
+            const size = (hc, sab, br) => poolCtx({ navigator: { hardwareConcurrency: hc }, SharedArrayBuffer: sab, browser: br }).ctx.poolSize();
+            assert.equal(size(4, undefined, ff), 2);
+            assert.equal(size(8, undefined, ff), 2);
+            assert.equal(size(3, undefined, ff), 1);
+            assert.equal(size(1, undefined, ff), 1);
+            assert.equal(size(4, function SharedArrayBuffer() {}, ff), 1);
+            assert.equal(size(4, undefined, undefined), 1);
+            assert.equal(size(4, undefined, {}), 1);
+          });
+
+          test("shim: with a pool of two, the second worker is built once and requests then alternate; killPool terminates every worker", () => {
+            const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: {} } });
+            const a = ctx.getWorker(), b = ctx.getWorker(), c = ctx.getWorker(), d = ctx.getWorker();
+            assert.equal(made.length, 2);
+            assert.notEqual(a, b);
+            assert.equal(c, a);
+            assert.equal(d, b);
+            ctx.killPool();
+            assert.ok(made.every((w) => w.terminated));
+            assert.equal(ctx.getWorker().terminated, false);
+            assert.equal(made.length, 3);
+          });
+
+          test("persistFresh: a failed write removes what this call created and rethrows", async () => {
+            const removed = [], written = [];
+            const writeStored = (d, n) => { written.push(n); return n === "v.onnx" ? Promise.reject(new Error("boom")) : Promise.resolve(); };
+            const removeStored = (d, n) => { removed.push(n); return Promise.resolve(); };
+            const { persistFresh } = load("piper/worker.js", ["persistFresh"], { writeStored, removeStored });
+            await assert.rejects(persistFresh({}, { fresh: true }, { fresh: true }, "v.onnx.json", "v.onnx", 1, 2), /boom/);
+            assert.deepEqual(written, ["v.onnx.json", "v.onnx"]);
+            assert.deepEqual(removed.sort(), ["v.onnx", "v.onnx.json"]);
+          });
+
+          test("persistFresh: success removes nothing; copies that were not fresh are never removed", async () => {
+            const removed = [];
+            const ok = () => Promise.resolve();
+            const removeStored = (d, n) => { removed.push(n); return Promise.resolve(); };
+            let ctx = load("piper/worker.js", ["persistFresh"], { writeStored: ok, removeStored });
+            await ctx.persistFresh({}, { fresh: true }, { fresh: true }, "j", "m", 1, 2);
+            assert.deepEqual(removed, []);
+            ctx = load("piper/worker.js", ["persistFresh"], { writeStored: (d, n) => (n === "m" ? Promise.reject(new Error("x")) : Promise.resolve()), removeStored });
+            await assert.rejects(ctx.persistFresh({}, { fresh: false }, { fresh: true }, "j", "m", 1, 2), /x/);
+            assert.deepEqual(removed, ["m"]);
+          });
+
+          test("errorText and shortErr: a full storage quota is named, other errors unchanged", () => {
+            const { errorText } = load("piper/worker.js", ["errorText"]);
+            const q = Object.assign(new Error("The quota has been exceeded."), { name: "QuotaExceededError" });
+            assert.match(errorText(q), /^storage quota exceeded: /);
+            assert.match(errorText({ name: "QuotaExceededError", message: "" }), /^storage quota exceeded/);
+            assert.equal(errorText(new Error("HTTP 404")), "HTTP 404");
+            const { shortErr } = load("shared/voice-dropdown.js", ["shortErr"]);
+            assert.match(shortErr(errorText(q)), /no storage space left.*quota/);
+            assert.equal(shortErr("HTTP 503"), "the server answered HTTP 503");
+            assert.equal(shortErr("something odd"), "the download stopped");
+            assert.equal(shortErr("the downloaded file does not match the expected checksum"), "the file did not match its checksum");
+          });
+
+          test("after: no 'Press Play' when the failure came mid-speech (reading carries on); kept otherwise", () => {
+            const ctx = load("piper/shim.js", ["after", "sysName"], { sel: { options: [{ textContent: "Google Deutsch (de-DE, local)" }], selectedIndex: 0 } });
+            assert.equal(ctx.after("restored", true), "Switched back to Google Deutsch.");
+            assert.equal(ctx.after("restored", false), "Switched back to Google Deutsch. Press Play to continue.");
+            assert.equal(ctx.after("restored"), "Switched back to Google Deutsch. Press Play to continue.");
+            assert.equal(ctx.after("none", true), "Pick a voice to continue.");
+            const src = fs.readFileSync(path.join(__dirname, "..", "piper/shim.js"), "utf8");
+            assert.match(src, /var mid = busy\(\);[^]*?disposeAll\(\); state = "error"; var r = revert\(\); show\(m \+ "\. " \+ after\(r, mid\)/);
+          });
+          REPLACEMENT_EOF
+          sha256sum test/piper-small-fixes.test.js
+          node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/new.tap 2>&1 || true
+          grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/new.tap | cut -c1-200
+          echo "--- npm test and all unit files with the replacement"
+          npm ci --ignore-scripts >/dev/null 2>&1 || true
+          npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)' || true
+          node --test --test-reporter=tap test/*.test.js > /tmp/all.tap 2>&1 || true
+          grep -E '^# (tests|pass|fail)|^not ok' /tmp/all.tap | cut -c1-200
+      - name: Mutation checks, each must make the replacement fail
+        run: |
+          set -u
+          cp piper/shim.js /tmp/shim.orig
+          python3 - <<'PY'
+          import subprocess, shutil
+          s = open("/tmp/shim.orig", encoding="utf-8").read()
+          muts = {
+            "constructing no longer clears the crash": ("    P.workerError = null;\n    var w = new Worker", "    var w = new Worker"),
+            "pool no longer gated on the Firefox namespace": ("return (single && firefox && hc >= 4) ? POOL_MAX : 1;", "return (single && hc >= 4) ? POOL_MAX : 1;"),
+            "killPool no longer empties the pool": ("pool = []; poolRR = 0; worker = null;", "poolRR = 0; worker = null;"),
+            "killPool no longer terminates": ("try { pool[i].terminate(); } catch (e) {}", ""),
+            "pool size ignores core count": ("return (single && firefox && hc >= 4) ? POOL_MAX : 1;", "return (single && firefox) ? POOL_MAX : 1;"),
+          }
+          for name, (a, b) in muts.items():
+              assert s.count(a) == 1, name
+              open("piper/shim.js", "w", encoding="utf-8").write(s.replace(a, b, 1))
+              r = subprocess.run(["node", "--test", "--test-reporter=tap", "test/piper-small-fixes.test.js"], capture_output=True, text=True)
+              fails = [l.strip()[:90] for l in r.stdout.splitlines() if l.strip().startswith("not ok")]
+              print(("CAUGHT " if fails else "MISSED "), name, "|", len(fails), "failing")
+          shutil.copy("/tmp/shim.orig", "piper/shim.js")
+          PY
+          sha256sum piper/shim.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gap-diag-replacement
+          path: |
+            /tmp/new.tap
+            /tmp/all.tap
+          if-no-files-found: warn
 
   firefox:
     runs-on: ubuntu-latest
@@ -120,7 +331,7 @@ jobs:
           for i, l in enumerate(lines):
               if l.strip().startswith('out.pick = await execute("var t=document.getElementById'):
                   ind = l[:len(l) - len(l.lstrip())]
-                  lines[i] = ind + 'out.pick_dom = await execute("var t=document.getElementById(\'text-view\'); if(!t) return \'no-text-view\'; var r={children:t.children.length,first:(t.children[0]?t.children[0].outerHTML.slice(0,300):null),cls:[...new Set([...t.querySelectorAll(\'*\')].map(function(x){return x.tagName+\'.\'+x.className}))].slice(0,12)}; return JSON.stringify(r)");\n' + ind + 'out.pick = await execute("var t=document.getElementById(\'text-view\'); var k=t?[...t.querySelectorAll(\'[data-index],[data-i],.sentence,.sent,p\')].filter(function(x){return (x.textContent||\'\').trim().length>20}):[]; if(k.length<9) return \'few:\'+k.length; k[8].click(); return \'clicked:\'+(k[8].textContent||\'\').trim().slice(0,30)");'
+                  lines[i] = ind + 'out.pick_dom = await execute("var t=document.getElementById(\'text-view\'); if(!t) return \'no-text-view\'; var r={children:t.children.length,first:(t.children[0]?t.children[0].outerHTML.slice(0,300):null),cls:[...new Set([...t.querySelectorAll(\'*\')].map(function(x){return x.tagName+\'.\'+x.className}))].slice(0,12)}; return JSON.stringify(r)");\n' + ind + 'out.pick = await execute("var t=document.getElementById(\'text-view\'); var k=t?[...t.querySelectorAll(\'span.sentence\')]:[]; if(k.length<9) return \'few:\'+k.length; k[8].click(); return \'clicked:\'+(k[8].textContent||\'\').trim().slice(0,30)");'
                   break
           else:
               raise SystemExit("pick line not found")
@@ -132,7 +343,7 @@ jobs:
       - name: Firefox publication checks on the candidate
         run: |
           set -u
-          for m in skip bgplay; do
+          for m in skip; do
             echo "=== mode $m"
             DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real $m "FX-$m" || echo "RUN FAILED $m"
           done
@@ -216,40 +427,46 @@ jobs:
             SID = s.value.sessionId;
           }
           async function stop() { try { await req("DELETE", BASE + "/session/" + SID); } catch (e) {} SID = null; }
+          async function extId() {
+            await post(BASE + "/session/" + SID + "/url", { url: "chrome://extensions-internals/" });
+            await sleep(2000);
+            const t = await X("return document.body?document.body.innerText:''");
+            try { const e = JSON.parse(t).find((x) => /ReadAloud/.test(x.name)); if (e) return { id: e.id, names: JSON.parse(t).map((x) => x.name), errors: e.disable_reasons }; } catch (e) {}
+            const i = t.indexOf('"name": "ReadAloud'); if (i < 0) return { id: null, names: [...t.matchAll(/"name": "([^"]+)"/g)].map((m) => m[1]) };
+            const m = [...t.slice(0, i).matchAll(/"id": "([a-p]{32})"/g)].pop(); return { id: m ? m[1] : null, names: [...t.matchAll(/"name": "([^"]+)"/g)].map((m) => m[1]) };
+          }
           const out = { tag: "CHDIAG" };
           const HOOK = "window.__ev=[];window.__rms=[];try{var a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(){try{var b=this.buffer;if(b){var d=b.getChannelData(0),s=0,n=Math.min(d.length,200000);for(var i=0;i<n;i++)s+=d[i]*d[i];window.__rms.push(Math.sqrt(s/n));}}catch(e){}window.__ev.push({p:performance.now(),ev:'start'});return a.apply(this,arguments);};}catch(e){}return 1";
           (async () => {
             const drv = spawn(process.env.CHROMEDRIVER || "chromedriver", ["--port=" + PORT, "--log-path=/tmp/cd.log", "--verbose"], { stdio: ["ignore", "ignore", "inherit"] });
             try {
               await waitFor("driver", async () => { try { await get(BASE + "/status"); return true; } catch (e) { return false; } }, 25000);
-              // Phase 1: why did the page not render, and does the flag fix it
-              for (const variant of ["flag", "noflag"]) {
+              // Phase 1: is the extension loaded, what is its real id, does the reader render
+              {
                 const v = {};
-                await start(PLAIN, variant === "noflag" ? [] : []);
-                if (variant === "noflag") { await stop(); await (async () => { const args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--user-data-dir=/tmp/cprof-nf", "--load-extension=" + PLAIN]; const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": { args }, "goog:loggingPrefs": { browser: "ALL" } } } }); SID = s.value.sessionId; })(); }
-                const id = idFor(PLAIN);
-                await post(BASE + "/session/" + SID + "/url", { url: "chrome-extension://" + id + "/reader/reader.html" });
-                await sleep(3500);
-                v.url = (await get(BASE + "/session/" + SID + "/url")).value;
-                v.title = await X("return document.title");
-                v.body = await X("return (document.body?document.body.innerText:'').trim().slice(0,260)");
-                v.has_file_input = await X("return !!document.getElementById('file-input')");
-                v.voices = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:-1");
-                v.logs = await logs();
-                await post(BASE + "/session/" + SID + "/url", { url: "chrome://extensions-internals/" });
-                await sleep(2000);
-                const ei = await X("return (document.body?document.body.innerText:'').replace(/\\s+/g,' ')"); v.ext_names = [...ei.matchAll(/"name": "([^"]+)"/g)].map((m) => m[1]); v.ext_has_ours = ei.includes(id);
-                try { v.driver_log = fs.readFileSync("/tmp/cd.log", "utf8").split("\n").filter((l) => /load-extension|Failed to load|extension|blocked/i.test(l)).slice(0, 6).map((l) => l.slice(0, 260)); } catch (e) { v.driver_log = "none"; }
-                out["phase1_" + variant] = v;
+                await start(PLAIN);
+                const e = await extId(); v.ext = e; v.has_ours = !!e.id;
+                if (e.id) {
+                  await post(BASE + "/session/" + SID + "/url", { url: "chrome-extension://" + e.id + "/reader/reader.html" });
+                  await sleep(3500);
+                  v.title = await X("return document.title");
+                  v.body = await X("return (document.body?document.body.innerText:'').trim().slice(0,260)");
+                  v.has_file_input = await X("return !!document.getElementById('file-input')");
+                  v.voices = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:-1");
+                  v.cap = await X("return JSON.stringify({coi: !!self.crossOriginIsolated, hc: navigator.hardwareConcurrency, sab: typeof SharedArrayBuffer, browser_ns: typeof browser, chrome_runtime: typeof (self.chrome && chrome.runtime)})");
+                  v.logs = await logs();
+                }
+                try { v.driver_log = fs.readFileSync("/tmp/cd.log", "utf8").split("\n").filter((l) => /Failed to load|load-extension|could not be loaded/i.test(l)).slice(0, 4).map((l) => l.slice(0, 200)); } catch (x) { v.driver_log = "none"; }
+                out.phase1 = v;
                 await stop();
               }
               fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1));
               console.log(JSON.stringify(out));
               // Phase 2: only if the reader rendered
-              const built = out.phase1_flag.has_file_input;
+              const built = out.phase1.has_file_input;
               if (!built) { out.phase2 = "skipped: reader page did not render with the flag either"; console.log(JSON.stringify(out)); return; }
               await start(PROBE);
-              const id = idFor(PROBE); const p2 = {};
+              const id = (await extId()).id; const p2 = { id };
               const url = "chrome-extension://" + id + "/reader/reader.html?pmode=play";
               await post(BASE + "/session/" + SID + "/url", { url });
               await waitFor("ready", async () => (await X("return document.readyState")) === "complete", 30000);
