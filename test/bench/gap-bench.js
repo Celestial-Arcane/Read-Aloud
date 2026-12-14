@@ -112,7 +112,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
     out.note_after_dl = await note();
     out.stored = await stored();
     // 2. reload for the mode
-    const q = (MODE === "pool" || MODE === "stopclean") ? ("?pmode=play&pool=" + (process.env.POOLN || "1")) : (MODE === "hidden" || MODE === "drop" || MODE === "pausehide" || MODE === "sweep" || MODE === "cycles") ? "?pmode=play&pdrop=2" : "?pmode=play";
+    const q = (MODE === "pool" || MODE === "stopclean" || MODE === "stall") ? ("?pmode=play&pool=" + (process.env.POOLN || "1")) : (MODE === "hidden" || MODE === "drop" || MODE === "pausehide" || MODE === "sweep" || MODE === "cycles") ? "?pmode=play&pdrop=2" : "?pmode=play";
     await execute("location.href=" + JSON.stringify(readerURL(q)) + "; return 1");
     await sleep(1200); await ready(); await sleep(500);
     await execute(HOOK);
@@ -225,6 +225,25 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       out.wk_settled = await wk();
       out.rss_settled = rssSample();
       out.stop_elapsed_ms = Date.now() - tStop;
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+    } else if (MODE === "stall") {
+      await sleep(600);
+      await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; window.__wkmsg=[]; window.__dec=[]; window.__long=[]; return 1");
+      out.click_t = await execute("return Math.round(performance.now())");
+      const t0 = Date.now();
+      await click("#play-toggle");
+      let done = false;
+      for (let k = 0; k < 480; k++) { await sleep(250); if (/— idle/.test(await prog())) { done = true; break; } }
+      out.wall_ms = Date.now() - t0;
+      out.finished = done;
+      out.final_progress = await prog();
+      out.pool = await execute("return JSON.stringify(window.__pool||null)");
+      out.wk = await wk();
+      out.events = await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p),len:x.len,tx:(x.tx||'').slice(0,32)}}))");
+      out.wkmsg = await execute("return JSON.stringify(window.__wkmsg||[])");
+      out.decode = await execute("return JSON.stringify(window.__dec||[])");
+      out.long = await execute("return JSON.stringify(window.__long||[])");
+      out.rms = await execute("return JSON.stringify(window.__rms||[])");
       out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
     } else if (MODE === "sweep") {
       const delays = (process.env.DELAYS || "120,250,400").split(",").map(Number);
