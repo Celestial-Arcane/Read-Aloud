@@ -96,42 +96,51 @@ jobs:
           shorts = ["Stop here.", "Wait a bit.", "Small step.", "Quick note.", "One short line.", "A brief pause.", "Next line now.", "Keep going."]
           flat = [shorts[i % len(shorts)] for i in range(20)]
           open("/tmp/fx-flat.txt", "w", encoding="utf-8").write(" ".join(flat) + "\n")
-          for n in ("base", "pos8", "equal4", "flat"):
+          sp = ["The quick brown fox jumps over the lazy dog while the morning light spreads across the field.",
+                "She counted every window on the street before the rain arrived and the lamps came on.",
+                "A quiet room, a steady voice, and twenty minutes of reading before the day begins in earnest.",
+                "The train pulled out slowly, and the platform emptied one passenger at a time into the cold.",
+                "He wrote the number on the back of his hand because the paper had already been thrown away.",
+                "Nothing in the report explained why the second attempt was faster than the first one was.",
+                "The river carried the leaves past the bridge and out of sight around the bend by the mill.",
+                "Her answer was short, polite, and completely at odds with everything she had said before.",
+                "They measured the room twice, wrote the numbers down, and still ordered too much timber.",
+                "The old radio hummed between stations until someone finally turned the dial past the noise.",
+                "Every sentence in this paragraph is different from the others so nothing can be reused.",
+                "The last light left the hill, and the path down to the village turned the colour of slate."]
+          open("/tmp/fx-speed.txt", "w", encoding="utf-8").write(" ".join(sp) + "\n")
+          print("speed chars", len(" ".join(sp)))
+          for n in ("base", "pos8", "equal4", "flat", "speed"):
               t = open("/tmp/fx-" + n + ".txt", encoding="utf-8").read()
               print(n, len(t), len([x for x in re.split(r"(?<=[.!?])\s+", t.strip()) if x.strip()]))
           PY
 
-      - name: Prepare variant builds
+      - name: Prepare the plain build with the probe
         run: |
           set -eux
-          for v in v0 v2 v3; do
-            rm -rf /tmp/$v && mkdir -p /tmp/$v
-            unzip -q dist/*.zip -d /tmp/$v
-          done
-          patch -p1 -d /tmp/v2 < test/bench/queue2.patch
-          patch -p1 -d /tmp/v3 < test/bench/prio.patch
-          for v in v0 v2 v3; do
-            cp test/bench/probe.js /tmp/$v/piper/test-probe.js
-            python3 - "$v" <<'PY'
-          import sys
-          p = "/tmp/" + sys.argv[1] + "/reader/reader.html"
+          rm -rf /tmp/v0 && mkdir -p /tmp/v0
+          unzip -q dist/*.zip -d /tmp/v0
+          cp test/bench/probe.js /tmp/v0/piper/test-probe.js
+          python3 - <<'PY'
+          p = "/tmp/v0/reader/reader.html"
           s = open(p, encoding="utf-8").read()
           tag = '  <script src="../piper/test-probe.js"></script>\n'
           assert "test-probe" not in s
           s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
           open(p, "w", encoding="utf-8").write(s)
-          print("probe injected", sys.argv[1])
+          print("probe injected v0")
           PY
-          done
 
-      - name: Queue depth variants at N=1
+      - name: Capability and synthesis speed
         run: |
           set -u
+          echo "=== capability"
+          timeout 200 node test/bench/gap-bench.js /tmp/v0 capability CAP1 || echo "CAP RUN FAILED"
           for round in 1 2; do
-            for v in v0 v2 v3; do
-              echo "=== variant $v round $round"
-              POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/$v stall "${v}-R${round}" || echo "VARIANT RUN FAILED $v round $round"
-            done
+            echo "=== high round $round"
+            VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "H${round}" || echo "SPEED RUN FAILED high $round"
+            echo "=== medium round $round"
+            VOICE_RE='^Piper Alba \(' VOICE_LANG=en-GB POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "M${round}" || echo "SPEED RUN FAILED medium $round"
           done
 
       - name: Summarise
@@ -153,7 +162,9 @@ jobs:
                      "wall_ms": d.get("wall_ms"), "finished": d.get("finished"),
                      "final_progress": d.get("final_progress"), "errors": js(d, "errors"),
                      "rss_before": d.get("rss_before"), "rss_settled": d.get("rss_settled")}
-              if d.get("mode") == "pool":
+              if d.get("mode") == "capability":
+                  row.update({"cap": js(d, "cap"), "worker": js(d, "worker")})
+              elif d.get("mode") == "pool":
                   pool = js(d, "pool") or {}
                   ev = js(d, "events") or []
                   starts = [e for e in ev if e.get("ev") == "start"]
@@ -188,6 +199,15 @@ jobs:
                               "first_audio_ms": (round(st[0]["p"] - ct) if (st and ct) else None),
                               "rss_before": d.get("rss_before"), "rss_peak": d.get("rss_peak"),
                               "rss_settled": d.get("rss_settled")})
+                  pairs = []
+                  for i2, m2 in enumerate(msgs):
+                      if m2[1] == "out":
+                          for n2 in msgs[i2 + 1:]:
+                              if n2[1] == "in":
+                                  pairs.append(round(n2[0] - m2[0]))
+                                  break
+                  row["synth_ms"] = pairs
+                  row["synth_total_ms"] = sum(pairs)
                   if gaps:
                       gi = gaps.index(max(gaps))
                       a2 = en[gi]["p"]
