@@ -2608,7 +2608,6 @@
           var persist = persistFresh(dir, jres, mres, jfile, file, jb, mb);
           return persist.then(function() {
           j.wasm.wasmPaths = base;
-          j.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, (navigator.hardwareConcurrency || 2)) : 1; /* scratch d54: force 2 threads on a 1 vCPU host, configuration feasibility only */
           j.wasm.proxy = false;
           return xa.create(mb, { executionProviders: ["wasm"] }).catch(function(e) {
             return removeStored(dir, file).then(function() { return removeStored(dir, jfile); /* no orphaned half of a pair */ }).then(function() {
