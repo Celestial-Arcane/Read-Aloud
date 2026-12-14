@@ -101,19 +101,38 @@ jobs:
               print(n, len(t), len([x for x in re.split(r"(?<=[.!?])\s+", t.strip()) if x.strip()]))
           PY
 
-      - name: Sentence 4 stall attribution passes
+      - name: Prepare variant builds
+        run: |
+          set -eux
+          for v in v0 v2 v3; do
+            rm -rf /tmp/$v && mkdir -p /tmp/$v
+            unzip -q dist/*.zip -d /tmp/$v
+          done
+          patch -p1 -d /tmp/v2 < test/bench/queue2.patch
+          patch -p1 -d /tmp/v3 < test/bench/prio.patch
+          for v in v0 v2 v3; do
+            cp test/bench/probe.js /tmp/$v/piper/test-probe.js
+            python3 - "$v" <<'PY'
+          import sys
+          p = "/tmp/" + sys.argv[1] + "/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("probe injected", sys.argv[1])
+          PY
+          done
+
+      - name: Queue depth variants at N=1
         run: |
           set -u
           for round in 1 2; do
-            for fx in base pos8 equal4 flat; do
-              if [ "$fx" = "equal4" ] && [ "$round" = "2" ]; then continue; fi
-              DOCX=/tmp/fx-$fx.txt
-              echo "=== stall $fx round $round"
-              POOLN=1 DOC=$DOCX timeout 400 node test/bench/gap-bench.js /tmp/pool stall "T${fx}-R${round}" || echo "STALL RUN FAILED $fx round=$round"
+            for v in v0 v2 v3; do
+              echo "=== variant $v round $round"
+              POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/$v stall "${v}-R${round}" || echo "VARIANT RUN FAILED $v round $round"
             done
           done
-          echo "=== stall base N=2"
-          POOLN=2 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/pool stall "Tbase2-R1" || echo "STALL RUN FAILED base N=2"
 
       - name: Summarise
         run: |
@@ -166,7 +185,9 @@ jobs:
                               "ends": [round(e["p"] - ct) for e in en],
                               "gaps": gaps, "rms_n": len(js(d, "rms") or []),
                               "msgs_total": len(msgs), "dec_total": len(dec), "long_total": len(lng),
-                              "rss_before": d.get("rss_before")})
+                              "first_audio_ms": (round(st[0]["p"] - ct) if (st and ct) else None),
+                              "rss_before": d.get("rss_before"), "rss_peak": d.get("rss_peak"),
+                              "rss_settled": d.get("rss_settled")})
                   if gaps:
                       gi = gaps.index(max(gaps))
                       a2 = en[gi]["p"]
