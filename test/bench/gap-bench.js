@@ -124,7 +124,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
           setTimeout(function(){ res("worker-timeout"); }, 8000);
         } catch(e) { res("worker-throw:" + String((e&&e.message)||e).slice(0,80)); }
       })`);
-      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, browser_ns: typeof browser, chrome_ns: typeof chrome, ua: navigator.userAgent}");
       console.log(JSON.stringify(out));
       fs.writeFileSync(`/tmp/lc-${TAG}.json`, JSON.stringify(out, null, 1));
       return;
@@ -226,7 +226,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       out.wk = await wk();
       out.events = await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p),tx:(x.tx||'').slice(0,30)}}))");
       out.note = await note();
-      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, browser_ns: typeof browser, chrome_ns: typeof chrome, ua: navigator.userAgent}");
       out.rms = await execute("return JSON.stringify(window.__rms||[])");
     } else if (MODE === "stopclean") {
       await sleep(600);
@@ -253,7 +253,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       out.wk_settled = await wk();
       out.rss_settled = rssSample();
       out.stop_elapsed_ms = Date.now() - tStop;
-      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, browser_ns: typeof browser, chrome_ns: typeof chrome, ua: navigator.userAgent}");
     } else if (MODE === "stall") {
       await sleep(600);
       await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; window.__wkmsg=[]; window.__dec=[]; window.__long=[]; return 1");
@@ -279,7 +279,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       out.decode = await execute("return JSON.stringify(window.__dec||[])");
       out.long = await execute("return JSON.stringify(window.__long||[])");
       out.rms = await execute("return JSON.stringify(window.__rms||[])");
-      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, browser_ns: typeof browser, chrome_ns: typeof chrome, ua: navigator.userAgent}");
     } else if (MODE === "capability") {
       await sleep(500);
       out.cap = await execute(`return (function(){
@@ -301,7 +301,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
           setTimeout(function(){ res("worker-timeout"); }, 8000);
         } catch(e) { res("worker-throw:" + String((e&&e.message)||e).slice(0,80)); }
       })`);
-      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, browser_ns: typeof browser, chrome_ns: typeof chrome, ua: navigator.userAgent}");
     } else if (MODE === "sweep") {
       const delays = (process.env.DELAYS || "120,250,400").split(",").map(Number);
       out.attempts = [];
