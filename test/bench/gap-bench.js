@@ -1,0 +1,218 @@
+"use strict";
+// Lifecycle runs on the final artifact: worker ownership + playback recovery.
+const { spawn, execSync } = require("node:child_process");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const EXT_DIR = path.resolve(process.argv[2]);
+const MODE = process.argv[3] || "stop";
+const TAG = process.argv[4] || MODE;
+const DOC = process.env.DOC || "/tmp/prof.txt";
+const GECKODRIVER = process.env.GECKODRIVER || path.join(os.homedir(), "browsers", "geckodriver");
+const FIREFOX = process.env.FIREFOX || path.join(os.homedir(), "browsers", "firefox-esr", "firefox");
+const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8")).browser_specific_settings.gecko.id;
+const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
+const PORT = 9561, BASE = `http://127.0.0.1:${PORT}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function req(method, url, body) {
+  const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`${method} ${url} -> ${res.status}: ${JSON.stringify(json).slice(0,300)}`);
+  return json;
+}
+const get = (u) => req("GET", u), post = (u, b) => req("POST", u, b || {});
+let SID = null, READER_H = null;
+const execute = async (script) => (await post(`${BASE}/session/${SID}/execute/sync`, { script, args: [] })).value;
+async function findEl(css) { const r = await post(`${BASE}/session/${SID}/element`, { using: "css selector", value: css }); return r.value["element-6066-11e4-a52e-4f735466cecf"]; }
+async function click(css) { const e = await findEl(css); await post(`${BASE}/session/${SID}/element/${e}/click`, {}); }
+const jsClick = async (id) => execute(`var b=document.getElementById(${JSON.stringify(id)}); if(!b) return "missing"; b.click(); return b.disabled?"was-disabled":"clicked"`);
+async function waitFor(desc, fn, ms) { const d = Date.now() + ms; let last; while (Date.now() < d) { last = await fn(); if (last) return last; await sleep(250); } throw new Error("TIMEOUT " + desc + " " + JSON.stringify(last)); }
+const HOOK = `window.__ev=[];
+  const o=speechSynthesis.speak.bind(speechSynthesis);
+  speechSynthesis.speak=(u)=>{const p0=performance.now(); window.__ev.push({p:p0,ev:"speak",tx:(u.text||"").slice(0,40),len:(u.text||"").length});
+    const chain=(n)=>{const prev=u["on"+n]; u["on"+n]=function(e){window.__ev.push({p:performance.now(),ev:n}); if(prev) return prev.call(this,e);};};
+    try{ if(typeof u.addEventListener==="function"){ u.addEventListener("start",()=>window.__ev.push({p:performance.now(),ev:"start"})); u.addEventListener("end",()=>window.__ev.push({p:performance.now(),ev:"end"})); } else { chain("start"); chain("end"); } }catch(e){}
+    return o(u);};
+  try { var abs = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function () { try { var b = this.buffer; if (b) { var d = b.getChannelData(0), sum = 0, n = Math.min(d.length, 200000); for (var i = 0; i < n; i++) sum += d[i] * d[i]; window.__rms = window.__rms || []; window.__rms.push(Math.sqrt(sum / n)); } } catch (e) {} return abs.apply(this, arguments); }; } catch (e) {}
+  return "hooked"`;
+const wk = async () => execute("return JSON.stringify(window.__wk||null)");
+const note = async () => execute("return (document.getElementById('piper-note')||{textContent:''}).textContent.trim().slice(0,180)");
+const prog = async () => execute("return (document.getElementById('progress')||{textContent:''}).textContent.trim().slice(0,200)");
+const stored = async () => {
+  await execute("window.__st=null; (async()=>{ try { const d=await navigator.storage.getDirectory(); const p=await d.getDirectoryHandle('piper'); const f=await (await p.getFileHandle('en_US-ljspeech-high.onnx')).getFile(); const b=await f.arrayBuffer(); const h=await crypto.subtle.digest('SHA-256',b); window.__st={size:f.size, sha:Array.from(new Uint8Array(h)).map(x=>x.toString(16).padStart(2,'0')).join('')}; } catch(e) { window.__st={error:String((e&&e.message)||e)}; } })(); return 1");
+  for (let i = 0; i < 40; i++) { await sleep(300); const s = await execute("return window.__st?JSON.stringify(window.__st):null"); if (s) return s; }
+  return null;
+};
+const evCount = async (kind) => JSON.parse(await execute(`return JSON.stringify((window.__ev||[]).filter(function(x){return x.ev===${JSON.stringify(kind)}}).length)`));
+async function hide() {
+  let h = null;
+  try { const r = await post(`${BASE}/session/${SID}/window/new`, { type: "tab" }); h = r.value.handle; }
+  catch (e) { await execute("window.__t=window.open('about:blank','_blank'); return 1"); const hs = await get(`${BASE}/session/${SID}/window/handles`); h = hs.value[hs.value.length - 1]; }
+  await post(`${BASE}/session/${SID}/window`, { handle: h });
+  return h;
+}
+const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle: READER_H }); };
+
+(async () => {
+  execSync("zip -qr /tmp/ra-pl-ext.zip manifest.json shared content popup reader icons vendor piper", { cwd: EXT_DIR });
+  execSync(`rm -rf /tmp/ff-lc-prof && mkdir -p /tmp/ff-lc-prof/extensions && cp /tmp/ra-pl-ext.zip "/tmp/ff-lc-prof/extensions/${EXT_ID}.xpi"`);
+  fs.writeFileSync("/tmp/ff-lc-prof/user.js", ['user_pref("xpinstall.signatures.required", false);','user_pref("extensions.autoDisableScopes", 0);','user_pref("extensions.enabledScopes", 15);','user_pref("browser.shell.checkDefaultBrowser", false);','user_pref("app.update.disabledForTesting", true);','user_pref("browser.newtabpage.enabled", false);','user_pref("media.webspeech.synth.enabled", true);',`user_pref("extensions.webextensions.uuids", '{"${EXT_ID}":"${FF_UUID}"}');`].join("\n"));
+  execSync("rm -f /tmp/ff-lc-prof.zip && cd /tmp/ff-lc-prof && zip -qr /tmp/ff-lc-prof.zip .");
+  const profileB64 = fs.readFileSync("/tmp/ff-lc-prof.zip").toString("base64");
+  const gecko = spawn(GECKODRIVER, ["-p", String(PORT)], { stdio: ["ignore", "ignore", "inherit"] });
+  const readerURL = (q) => `moz-extension://${FF_UUID}/reader/reader.html${q}`;
+  const out = { tag: TAG, mode: MODE };
+  try {
+    await waitFor("geckodriver", async () => { try { await get(`${BASE}/status`); return true; } catch (e) { return false; } }, 20000);
+    const sess = await post(`${BASE}/session`, { capabilities: { alwaysMatch: { "moz:firefoxOptions": { binary: FIREFOX, profile: profileB64, args: ["-headless", readerURL("")] } } } });
+    SID = sess.value.sessionId;
+    READER_H = (await get(`${BASE}/session/${SID}/window`)).value;
+    const ready = async () => waitFor("reader", async () => { try { const u = (await get(`${BASE}/session/${SID}/url`)).value; if (!u.includes("reader/reader.html")) return null; return (await execute("return document.readyState")) === "complete" ? u : null; } catch (e) { return null; } }, 30000);
+    const loadDoc = async () => {
+      const input = await findEl("#file-input");
+      await post(`${BASE}/session/${SID}/element/${input}/value`, { text: DOC });
+      await waitFor("loaded", async () => /^Loaded/.test(await execute("return document.getElementById('progress').textContent")), 40000);
+      return execute("return document.getElementById('progress').textContent");
+    };
+    const pickVoice = async () => {
+      await execute(`const l=document.getElementById("language"); l.value="en"; l.dispatchEvent(new Event("change")); return l.value;`);
+      await sleep(1200);
+      return execute(`const s=document.getElementById("voice");
+        const re=new RegExp("^Piper LJSpeech \\\\(");
+        const i=[...s.options].findIndex(o=>re.test(o.textContent.trim())); if(i<0) return "no-match";
+        s.selectedIndex=i; s.dispatchEvent(new Event("change")); return s.options[i].textContent.trim().slice(0,60);`);
+    };
+    const play = async (label) => {
+      await execute("window.__t0=performance.now(); return 1");
+      await click("#play-toggle");
+      await waitFor("audio-start-" + label, async () => (await evCount("start")) > 0, 30000);
+      const ms = await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return (e&&window.__t0)?Math.round(e.p-window.__t0):null");
+      return ms;
+    };
+    // 1. one download into an empty store
+    await ready();
+    await waitFor("voices", async () => { const v = await execute("return window.speechSynthesis ? speechSynthesis.getVoices().length : 0"); return v ? v : null; }, 45000);
+    await loadDoc();
+    out.voice = await pickVoice();
+    out.dl_click = await execute(`const n=document.getElementById('piper-note');
+      const b=[...n.querySelectorAll('button')].filter(x=>/Download now/i.test(x.textContent))[0];
+      if(!b) return 'no-button'; b.click(); return 'clicked'`);
+    for (let i = 0; i < 90; i++) { await sleep(400); if (/is loaded/i.test(await note())) break; }
+    out.note_after_dl = await note();
+    out.stored = await stored();
+    // 2. reload for the mode
+    const q = (MODE === "pool") ? ("?pmode=play&pool=" + (process.env.POOLN || "1")) : (MODE === "hidden" || MODE === "drop" || MODE === "pausehide" || MODE === "sweep" || MODE === "cycles") ? "?pmode=play&pdrop=2" : "?pmode=play";
+    await execute("location.href=" + JSON.stringify(readerURL(q)) + "; return 1");
+    await sleep(1200); await ready(); await sleep(500);
+    await execute(HOOK);
+    await execute("window.__rej=[]; window.addEventListener('unhandledrejection', function(e){ window.__rej.push(String((e.reason&&e.reason.message)||e.reason)); }); return 1");
+    out.load = await loadDoc();
+    if (MODE === "pausehide") {
+      await sleep(600);
+      out.first_audio_ms = await play("ph-1");
+      await sleep(900);
+      out.toggle_pause = await jsClick("play-toggle");
+      await sleep(500);
+      out.progress_paused = await prog();
+      out.ss_paused = await execute("return {paused: speechSynthesis.paused, speaking: speechSynthesis.speaking, pending: speechSynthesis.pending}");
+      out.wk_paused = await wk();
+      const other = await hide();
+      await sleep(4000);
+      await show();
+      await sleep(800);
+      out.wk_after_hidden_paused = await wk();
+      out.vis = await execute("return JSON.stringify(window.__vis||[])");
+      out.drop = await execute("return JSON.stringify(window.__drop||null)");
+      out.ticks = await execute("var t=window.__ticks||[]; var v=window.__vis||[]; if(!v.length) return {n:t.length}; var h=v[0][0], b=v[1]?v[1][0]:Date.now(); return {total:t.length, duringHidden:t.filter(function(x){return x>=h&&x<=b}).length, hiddenMs:b-h};");
+      out.note_after_hidden_paused = await note();
+      out.progress_after_hidden_paused = await prog();
+      await execute("window.__ev=[]; return 1");
+      out.toggle_resume = await jsClick("play-toggle");
+      let got = false;
+      for (let k = 0; k < 120; k++) { await sleep(250); if ((await evCount("start")) > 0) { got = true; break; } }
+      out.audio_after_release = got;
+      out.first_audio_after_release_ms = await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null");
+      await sleep(2500);
+      out.progress_after_release = await prog();
+      out.wk_end = await wk();
+    } else if (MODE === "cycles") {
+      out.cycles = [];
+      for (let c = 0; c < 3; c++) {
+        await execute("window.__ev=[]; window.__stg=[]; window.__errs=[]; return 1");
+        await click("#play-toggle");
+        for (let k = 0; k < 80; k++) { await sleep(250); if ((await evCount("start")) > 0) break; }
+        const playAudio = await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null");
+        await sleep(800);
+        await jsClick("play-toggle");
+        await sleep(400);
+        const other = await hide();
+        await sleep(3500);
+        await show();
+        await sleep(600);
+        const wkh = await wk();
+        await execute("window.__ev=[]; window.__stg=[]; return 1");
+        const tClick = await execute("return Math.round(performance.now())");
+        await jsClick("play-toggle");
+        for (let k = 0; k < 120; k++) { await sleep(250); if ((await evCount("start")) > 0) break; }
+        const stg = await execute("return JSON.stringify(window.__stg||[])");
+        const st = await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null");
+        await sleep(1500);
+        const progA = await prog();
+        const errs = await execute("return JSON.stringify(window.__errs||[])");
+        out.cycles.push({ rej: await execute("return JSON.stringify(window.__rej||[])"), cycle: c + 1, first_play_audio_ms: playAudio, wk_after_hide: wkh, resume_click_t: tClick, resume_first_start_ms: st, resume_ms: (st != null && tClick != null) ? Math.round(st - tClick) : null, stages: JSON.parse(stg), progress_after: progA, errors: errs });
+        await jsClick("stop");
+        await sleep(800);
+      }
+    } else if (MODE === "pool") {
+      await sleep(600);
+      await execute("window.__ev=[]; window.__errs=[]; return 1");
+      await click("#play-toggle");
+      let done = false;
+      for (let k = 0; k < 420; k++) {
+        await sleep(250);
+        const p = await prog();
+        if (/— idle/.test(p)) { done = true; break; }
+      }
+      out.finished = done;
+      out.final_progress = await prog();
+      out.pool = await execute("return JSON.stringify(window.__pool||null)");
+      out.wk = await wk();
+      out.events = await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p),tx:(x.tx||'').slice(0,30)}}))");
+      out.note = await note();
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+      out.rms = await execute("return JSON.stringify(window.__rms||[])");
+    } else if (MODE === "sweep") {
+      const delays = (process.env.DELAYS || "120,250,400").split(",").map(Number);
+      out.attempts = [];
+      for (const d of delays) {
+        await execute("window.__ev=[]; window.__errs=[]; return 1");
+        await click("#play-toggle");
+        await sleep(d);
+        const pc = await jsClick("play-toggle");
+        await sleep(400);
+        const progPaused = await prog();
+        const other = await hide();
+        await sleep(3500);
+        await show();
+        await sleep(700);
+        const wkh = await wk();
+        const noteH = await note();
+        await execute("window.__ev=[]; return 1");
+        await jsClick("play-toggle");
+        let got = false, ms = null;
+        for (let k = 0; k < 80; k++) { await sleep(250); if ((await evCount("start")) > 0) { got = true; break; } }
+        ms = await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null");
+        await sleep(1200);
+        const progAfter = await prog();
+        const errs = await execute("return JSON.stringify(window.__errs||[])");
+        out.attempts.push({ delay: d, pause_click: pc, progress_paused: progPaused, wk_hidden: wkh, note_hidden: noteH, audio_after_release: got, start_p_ms: ms, progress_after: progAfter, errors: errs });
+        await jsClick("stop");
+        await sleep(700);
+      }
+    }
+    out.errors = await execute("return JSON.stringify(window.__errs||[])");
+    console.log(JSON.stringify(out));
+    fs.writeFileSync(`/tmp/lc-${TAG}.json`, JSON.stringify(out, null, 1));
+  } finally {
+    try { if (SID) await req("DELETE", `${BASE}/session/${SID}`); } catch (e) {}
+    gecko.kill();
+  }
+})().catch((e) => { console.error("FAIL", e.message); process.exit(1); });
