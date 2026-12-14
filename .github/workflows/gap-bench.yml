@@ -131,6 +131,37 @@ jobs:
           print("probe injected v0")
           PY
 
+      - name: Prepare thread variants
+        run: |
+          set -eux
+          for n in 2 4; do
+            rm -rf /tmp/t$n && mkdir -p /tmp/t$n
+            unzip -q dist/*.zip -d /tmp/t$n
+          done
+          python3 - <<'PY'
+          for n in (2, 4):
+              p = "/tmp/t%d/piper/worker.js" % n
+              b = open(p, "rb").read()
+              old = b"j.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, (navigator.hardwareConcurrency || 2)) : 1;"
+              assert b.count(old) == 1, (n, b.count(old))
+              b = b.replace(old, ("j.wasm.numThreads = %d; /* bench variant */" % n).encode())
+              open(p, "wb").write(b)
+              print("threads patched", n)
+          PY
+          for n in 2 4; do
+            cp test/bench/probe.js /tmp/t$n/piper/test-probe.js
+            python3 - "$n" <<'PY'
+          import sys
+          p = "/tmp/t" + sys.argv[1] + "/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("probe injected t" + sys.argv[1])
+          PY
+          done
+
       - name: Capability and synthesis speed
         run: |
           set -u
@@ -140,7 +171,13 @@ jobs:
             echo "=== high round $round"
             VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "H${round}" || echo "SPEED RUN FAILED high $round"
             echo "=== medium round $round"
-            VOICE_RE='^Piper Alba \(' VOICE_LANG=en-GB POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "M${round}" || echo "SPEED RUN FAILED medium $round"
+            VOICE_RE='^Piper Alba' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "M${round}" || echo "SPEED RUN FAILED medium $round"
+          done
+          for round in 1 2; do
+            for n in 2 4; do
+              echo "=== threads $n round $round"
+              VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/t$n stall "T${n}-R${round}" || echo "THREADS RUN FAILED $n round $round"
+            done
           done
 
       - name: Summarise
@@ -200,11 +237,15 @@ jobs:
                               "rss_before": d.get("rss_before"), "rss_peak": d.get("rss_peak"),
                               "rss_settled": d.get("rss_settled")})
                   pairs = []
+                  def _p(x):
+                      return x.get("p") if isinstance(x, dict) else x[0]
+                  def _d(x):
+                      return x.get("dir") if isinstance(x, dict) else x[1]
                   for i2, m2 in enumerate(msgs):
-                      if m2[1] == "out":
+                      if _d(m2) == "out":
                           for n2 in msgs[i2 + 1:]:
-                              if n2[1] == "in":
-                                  pairs.append(round(n2[0] - m2[0]))
+                              if _d(n2) == "in":
+                                  pairs.append(round(_p(n2) - _p(m2)))
                                   break
                   row["synth_ms"] = pairs
                   row["synth_total_ms"] = sum(pairs)
