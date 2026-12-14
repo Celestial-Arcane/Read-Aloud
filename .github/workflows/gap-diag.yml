@@ -499,6 +499,7 @@ jobs:
               p2.wk_after_reload_stop = await wk();
               p2.logs = await logs();
               out.phase2 = p2;
+              for (const k of Object.keys(p2)) { if (k === "logs") continue; const v = JSON.stringify(p2[k]); console.log("P2 " + k + " = " + (v && v.length > 400 ? v.slice(0, 400) : v)); }
               fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1));
               console.log(JSON.stringify(out));
             } catch (e) { out.error = String(e.message || e).slice(0, 500); console.log(JSON.stringify(out)); try { fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1)); } catch (x) {} }
