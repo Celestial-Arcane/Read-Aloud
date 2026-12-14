@@ -817,8 +817,12 @@ jobs:
                     let v;
                     try { v = await one(id, synthetic, stopAt); } catch (e) { v = { error: String(e.message).slice(0, 160) }; }
                     v.arm = arm; v.cond = synthetic ? "synthetic-no-sab" : "normal";
-                    const k = arm + "|" + v.cond + "|" + stopAt;
-                    for (const f of Object.keys(v)) { const t = typeof v[f] === "string" ? v[f] : JSON.stringify(v[f]); console.log("F " + k + "|" + f + " = " + (t === undefined ? "undefined" : String(t).slice(0, 90))); }
+                    const wk = (x) => { try { const o = JSON.parse(x); return o.created + "/" + o.killed + "/" + (o.created - o.killed); } catch (e) { return "?"; } };
+                    console.log("S " + arm + "|" + v.cond + "|" + stopAt
+                      + "| wk_at_stop=" + wk(v.wk_at_stop) + " 500ms=" + wk(v.wk_500ms) + " settled=" + wk(v.wk_settled)
+                      + "| audio at_stop=" + v.starts_at_stop + "/" + v.rms_at_stop + " settled=" + v.starts_settled + "/" + v.rms_settled
+                      + "| trig=" + String(v.trigger || "").slice(0, 26) + "| prog_settled=" + String(v.prog_settled || "").slice(0, 24)
+                      + (v.error ? "| ERROR " + String(v.error).slice(0, 60) : ""));
                   }
                   await close();
                 }
