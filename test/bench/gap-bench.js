@@ -139,7 +139,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
     out.note_after_dl = await note();
     out.stored = await stored();
     // 2. reload for the mode
-    const q = (MODE === "pool" || MODE === "stopclean" || MODE === "stall") ? ("?pmode=play&pool=" + (process.env.POOLN || "1")) : (MODE === "hidden" || MODE === "drop" || MODE === "pausehide" || MODE === "sweep" || MODE === "cycles") ? "?pmode=play&pdrop=2" : "?pmode=play";
+    const q = (MODE === "pool" || MODE === "stopclean" || MODE === "stall") ? ("?pmode=play&pool=" + (process.env.POOLN || "1")) : (MODE === "hidden" || MODE === "drop" || MODE === "pausehide" || MODE === "sweep" || MODE === "cycles" || MODE === "bgplay") ? "?pmode=play&pdrop=2" : "?pmode=play";
     await execute("location.href=" + JSON.stringify(readerURL(q)) + "; return 1");
     await sleep(1200); await ready(); await sleep(500);
     await execute(HOOK);
@@ -202,6 +202,93 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
         await jsClick("stop");
         await sleep(800);
       }
+    } else if (MODE === "skip" || MODE === "tabsw" || MODE === "bgplay" || MODE === "stopq") {
+      await sleep(600);
+      await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+      const evs = async () => JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p),tx:(x.tx||'').slice(0,28)}}))"));
+      const startsN = () => evCount("start");
+      const waitStarts = async (n, ms) => { const d = Date.now() + ms; while (Date.now() < d) { if ((await startsN()) >= n) return true; await sleep(200); } return false; };
+      const alive = async () => { const w = JSON.parse((await wk()) || "{}"); return { created: w.created, killed: w.killed, alive: (w.created || 0) - (w.killed || 0) }; };
+      out.t0 = await execute("return Math.round(performance.now())");
+      await click("#play-toggle");
+      out.first_start = await waitStarts(2, 45000);
+      out.prog_playing = await prog();
+      out.wk_playing = await alive();
+      if (MODE === "skip") {
+        out.steps = [];
+        for (let i = 0; i < 3; i++) { out.steps.push({ click: await jsClick("next"), prog: await prog() }); await sleep(150); }
+        out.prog_after_skips = await prog();
+        const before = await startsN();
+        out.audio_after_skips = await waitStarts(before + 1, 40000);
+        await sleep(1500);
+        out.prog_landed = await prog();
+        out.steps2 = [{ click: await jsClick("prev"), prog: await prog() }];
+        const b2 = await startsN();
+        out.audio_after_prev = await waitStarts(b2 + 1, 40000);
+        await sleep(1500);
+        out.prog_after_prev = await prog();
+        out.pick = await execute("var t=document.getElementById('text-view'); if(!t) return 'no-text-view'; var k=[...t.querySelectorAll('span,p,div')].filter(function(x){return (x.textContent||'').trim().length>20 && x.children.length===0}); if(k.length<9) return 'few:'+k.length; k[8].click(); return 'clicked:'+(k[8].textContent||'').trim().slice(0,30)");
+        await sleep(300);
+        const b3 = await startsN();
+        out.audio_after_pick = await waitStarts(b3 + 1, 40000);
+        await sleep(1500);
+        out.prog_after_pick = await prog();
+        out.wk_before_stop = await alive();
+      } else if (MODE === "tabsw") {
+        out.switches = 10;
+        for (let i = 0; i < 10; i++) { await hide(); await sleep(350); await show(); await sleep(350); }
+        out.prog_after_switches = await prog();
+        out.wk_after_switches = await alive();
+        out.vis_n = await execute("return (window.__vis||[]).length");
+        const b = await startsN();
+        out.audio_after_switches = await waitStarts(b + 3, 60000);
+        out.prog_after_more = await prog();
+        out.wk_before_stop = await alive();
+      } else if (MODE === "bgplay") {
+        out.cycles = [];
+        for (let c = 0; c < 3; c++) {
+          const wk0 = await alive(); const s0 = await startsN(); const p0 = await prog();
+          await hide(); await sleep(6000);
+          const wkh = await alive(); const sh = await startsN();
+          await show(); await sleep(1500);
+          const wka = await alive();
+          const got = await waitStarts(sh + 1, 40000);
+          out.cycles.push({ cycle: c + 1, prog_before: p0, wk_before: wk0, starts_before: s0, wk_hidden: wkh, starts_while_hidden: sh, wk_after_show: wka, audio_continues: got, prog_after: await prog() });
+        }
+        out.wk_before_stop = await alive();
+      } else {
+        await waitFor("long-sentence-speak", async () => (await evs()).some((e) => e.ev === "speak" && /^This sentence is deli/.test(e.tx)), 60000);
+        await sleep(700);
+        out.prog_at_stop = await prog();
+        out.starts_at_stop = await startsN();
+        out.debug_at_stop = await execute("var d=window.__shimDbg||(window.ReadAloudPiper&&window.ReadAloudPiper.__dbg)||null; return d?JSON.stringify({w:d.waiting&&d.waiting().length,r:d.running&&d.running(),c:d.cacheKeys&&d.cacheKeys().length}):'no-dbg'");
+        out.wk_before_stop = await alive();
+      }
+      if (MODE === "stopq" || MODE === "skip" || MODE === "tabsw" || MODE === "bgplay") {
+        const rmsB = Number(await execute("return (window.__rms||[]).length"));
+        const sB = await startsN();
+        out.stop_click = await jsClick("stop");
+        await sleep(2500);
+        out.starts_after_stop = (await startsN()) - sB;
+        out.rms_after_stop = Number(await execute("return (window.__rms||[]).length")) - rmsB;
+        out.prog_after_stop = await prog();
+        out.wk_after_stop = await alive();
+        await sleep(3000);
+        out.wk_settled = await alive();
+        out.rss_settled = rssSample();
+        if (MODE === "stopq") {
+          out.rejections = await execute("return JSON.stringify(window.__rej||[])");
+          const b = await startsN();
+          await click("#play-toggle");
+          out.audio_after_replay = await waitStarts(b + 1, 45000);
+          await sleep(1000);
+          out.prog_after_replay = await prog();
+          out.wk_after_replay = await alive();
+        }
+      }
+      out.events = JSON.stringify((await evs()).filter((e) => e.ev !== "end"));
+      out.rej = await execute("return JSON.stringify(window.__rej||[])");
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, browser_ns: typeof browser, ua: navigator.userAgent}");
     } else if (MODE === "pool") {
       await sleep(600);
       await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
