@@ -1,0 +1,19 @@
+--- a/piper/shim.js
++++ b/piper/shim.js
+@@ -280,12 +280,12 @@
+   }
+   function wload(id) { return wpredict(id, "", true); }
+   /* Latest-wins scheduler: at most one running synthesis plus the jobs still wanted (speak + one prefetch). Cancel drops every waiting job at once. */
+-  var waiting = [], running = false, epoch = 0, runJob = null, lastVoice = null;
++  var waiting = [], running = false, inflight = 0, INFLIGHT = 2, epoch = 0, runJob = null, lastVoice = null;
+   function pump() {
+-    if (running || !waiting.length) return;
++    if (inflight >= INFLIGHT || !waiting.length) return;
+     var idx = waiting.findIndex(function (j) { return !j.prefetch; }); if (idx < 0) idx = 0;
+-    var job = waiting.splice(idx, 1)[0]; running = true; runJob = job; var myEpoch = epoch; P.pf.ran = (P.pf.ran || 0) + 1;
+-    gateId(job.id).then(function () { if (myEpoch !== epoch) throw new Error("stale"); return wpredict(job.id, job.text); }).then(function (r) { okIds[job.id] = 1; return r; }).then(function (r) { if (myEpoch !== epoch) throw new Error("stale"); doneAdd(job.key, r, job.parentKey); return r; }).then(function (r) { (job.extra || []).forEach(function (x) { x.res(r); }); return job.res(r); }, function (e) { if (!(e && e.message === "stale")) delete okIds[job.id]; (job.extra || []).forEach(function (x) { x.rej(e); }); job.rej(e); }).then(function () { if (myEpoch === epoch) { running = false; runJob = null; pump(); } }, function () { if (myEpoch === epoch) { running = false; runJob = null; pump(); } });
++    var job = waiting.splice(idx, 1)[0]; running = true; inflight++; runJob = job; var myEpoch = epoch; P.pf.ran = (P.pf.ran || 0) + 1; if (inflight < INFLIGHT && waiting.length) pump();
++    gateId(job.id).then(function () { if (myEpoch !== epoch) throw new Error("stale"); return wpredict(job.id, job.text); }).then(function (r) { okIds[job.id] = 1; return r; }).then(function (r) { if (myEpoch !== epoch) throw new Error("stale"); doneAdd(job.key, r, job.parentKey); return r; }).then(function (r) { (job.extra || []).forEach(function (x) { x.res(r); }); return job.res(r); }, function (e) { if (!(e && e.message === "stale")) delete okIds[job.id]; (job.extra || []).forEach(function (x) { x.rej(e); }); job.rej(e); }).then(function () { if (myEpoch === epoch) { inflight--; if (inflight <= 0) { inflight = 0; running = false; runJob = null; } pump(); } }, function () { if (myEpoch === epoch) { inflight--; if (inflight <= 0) { inflight = 0; running = false; runJob = null; } pump(); } });
+   }
+   function run(id, text, isPrefetch, holder) {
+     return new Promise(function (res, rej) {
