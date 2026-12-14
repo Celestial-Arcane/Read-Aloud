@@ -59,7 +59,7 @@ jobs:
           set -u
           node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/base.tap 2>&1 || true
           grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/base.tap | cut -c1-200
-      - name: Write the replacement test and run it
+      - name: Write the replacement test, run it against the candidate gate
         run: |
           set -u
           cp test/piper-small-fixes.test.js /tmp/piper-small-fixes.old.js
@@ -144,7 +144,7 @@ jobs:
           });
 
           test("shim: the pool is two workers only where it was measured, and exactly one everywhere else", () => {
-            const ff = { runtime: {} };
+            const ff = { runtime: { getBrowserInfo() {} } };
             const size = (hc, sab, br) => poolCtx({ navigator: { hardwareConcurrency: hc }, SharedArrayBuffer: sab, browser: br }).ctx.poolSize();
             assert.equal(size(4, undefined, ff), 2);
             assert.equal(size(8, undefined, ff), 2);
@@ -155,8 +155,21 @@ jobs:
             assert.equal(size(4, undefined, {}), 1);
           });
 
+          // Measured on the real builds: a Chromium extension page exposes a browser object with a runtime
+          // property too (typeof browser "object", browser.runtime present), so the namespace alone does not
+          // tell Firefox from Chromium. runtime.getBrowserInfo is the Firefox-only API: a function in Firefox
+          // 153, absent in Chromium 160. These cases pin that, including the one that matters here, Chromium
+          // with shared memory absent, which must still run a single worker.
+          test("shim: a Chromium-like namespace is not Firefox, even with shared memory absent", () => {
+            const size = (hc, sab, br) => poolCtx({ navigator: { hardwareConcurrency: hc }, SharedArrayBuffer: sab, browser: br }).ctx.poolSize();
+            assert.equal(size(4, undefined, { runtime: {} }), 1);
+            assert.equal(size(4, undefined, { runtime: { getBrowserInfo: 1 } }), 1);
+            assert.equal(size(4, undefined, { runtime: { getBrowserInfo: "function" } }), 1);
+            assert.equal(size(4, undefined, { runtime: { getBrowserInfo() {} } }), 2);
+          });
+
           test("shim: with a pool of two, the second worker is built once and requests then alternate; killPool terminates every worker", () => {
-            const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: {} } });
+            const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: { getBrowserInfo() {} } } });
             const a = ctx.getWorker(), b = ctx.getWorker(), c = ctx.getWorker(), d = ctx.getWorker();
             assert.equal(made.length, 2);
             assert.notEqual(a, b);
@@ -214,9 +227,25 @@ jobs:
           });
           REPLACEMENT_EOF
           sha256sum test/piper-small-fixes.test.js
+          echo "--- against the candidate gate, the Chromium case is expected to fail"
           node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/new.tap 2>&1 || true
           grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/new.tap | cut -c1-200
-          echo "--- npm test and all unit files with the replacement"
+      - name: Corrected gate, the smallest change, then the full suite
+        run: |
+          set -u
+          cp piper/shim.js /tmp/shim.orig
+          python3 - <<'FIX'
+          p = "piper/shim.js"
+          s = open(p, encoding="utf-8").read()
+          old = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime);'
+          new = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime && typeof browser.runtime.getBrowserInfo === "function");'
+          assert s.count(old) == 1, "gate line not found exactly once"
+          open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          print("gate corrected")
+          FIX
+          sha256sum piper/shim.js
+          node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/fixed.tap 2>&1 || true
+          grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/fixed.tap | cut -c1-200
           npm ci --ignore-scripts >/dev/null 2>&1 || true
           npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)' || true
           node --test --test-reporter=tap test/*.test.js > /tmp/all.tap 2>&1 || true
@@ -224,13 +253,13 @@ jobs:
       - name: Mutation checks, each must make the replacement fail
         run: |
           set -u
-          cp piper/shim.js /tmp/shim.orig
           python3 - <<'PY'
           import subprocess, shutil
-          s = open("/tmp/shim.orig", encoding="utf-8").read()
+          s = open("piper/shim.js", encoding="utf-8").read()
           muts = {
             "constructing no longer clears the crash": ("    P.workerError = null;\n    var w = new Worker", "    var w = new Worker"),
-            "pool no longer gated on the Firefox namespace": ("return (single && firefox && hc >= 4) ? POOL_MAX : 1;", "return (single && hc >= 4) ? POOL_MAX : 1;"),
+            "gate back to the namespace test (the Chromium hole)": ("typeof browser.runtime.getBrowserInfo === \"function\"", "true"),
+            "gate no longer needs the Firefox API to be a function": ("typeof browser.runtime.getBrowserInfo === \"function\"", "browser.runtime.getBrowserInfo !== undefined"),
             "killPool no longer empties the pool": ("pool = []; poolRR = 0; worker = null;", "poolRR = 0; worker = null;"),
             "killPool no longer terminates": ("try { pool[i].terminate(); } catch (e) {}", ""),
             "pool size ignores core count": ("return (single && firefox && hc >= 4) ? POOL_MAX : 1;", "return (single && firefox) ? POOL_MAX : 1;"),
@@ -250,6 +279,7 @@ jobs:
           name: gap-diag-replacement
           path: |
             /tmp/new.tap
+            /tmp/fixed.tap
             /tmp/all.tap
           if-no-files-found: warn
 
@@ -392,6 +422,17 @@ jobs:
           open(p, "w", encoding="utf-8").write(s)
           PY
           cp test/bench/fixture.txt /tmp/fx-base.txt
+          rm -rf /tmp/fix && cp -a /tmp/real /tmp/fix
+          python3 - <<'FIX'
+          p = "/tmp/fix/piper/shim.js"
+          s = open(p, encoding="utf-8").read()
+          old = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime);'
+          new = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime && typeof browser.runtime.getBrowserInfo === "function");'
+          assert s.count(old) == 1
+          open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          FIX
+          sha256sum /tmp/real/piper/shim.js /tmp/fix/piper/shim.js
+          echo "FIXDIR=/tmp/fix" >> "$GITHUB_ENV"
           google-chrome --version; chromedriver --version
       - name: Chrome for Testing (branded Chrome ignores --load-extension)
         run: |
@@ -502,6 +543,41 @@ jobs:
               for (const k of Object.keys(p2)) { if (k === "logs") continue; const v = JSON.stringify(p2[k]); console.log("P2 " + k + " = " + (v && v.length > 400 ? v.slice(0, 400) : v)); }
               fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1));
               console.log(JSON.stringify(out));
+              // Phase 3: does Chromium stay single-worker when shared memory is absent? A/B on the gate.
+              const p3 = {};
+              const dirs = { candidate: PROBE, corrected: process.env.FIXDIR || PROBE };
+              for (const name of Object.keys(dirs)) {
+                const v = {};
+                await start(dirs[name]);
+                const e2 = await extId();
+                v.id = e2.id;
+                if (!e2.id) { p3[name] = { error: "extension not loaded" }; await stop(); continue; }
+                await post(BASE + "/session/" + SID + "/page/addScriptToEvaluateOnNewDocument", { source: "try { delete self.SharedArrayBuffer; } catch (e) {}" }).catch(async () => {
+                  try { await post(BASE + "/session/" + SID + "/chromium/send_command", { cmd: "Page.addScriptToEvaluateOnNewDocument", params: { source: "try { delete self.SharedArrayBuffer; } catch (e) {}" } }); } catch (x) { v.prescript = "failed:" + String(x.message).slice(0, 60); }
+                });
+                await post(BASE + "/session/" + SID + "/url", { url: "chrome-extension://" + e2.id + "/reader/reader.html?pmode=play" });
+                await waitFor("ready3", async () => (await X("return document.readyState")) === "complete", 30000);
+                v.sab_after_delete = await X("return typeof SharedArrayBuffer");
+                v.sab_note = await X("return JSON.stringify({deleted: typeof SharedArrayBuffer === 'undefined', own: Object.prototype.hasOwnProperty.call(self, 'SharedArrayBuffer')})");
+                await sleep(1200);
+                await waitFor("voices3", async () => { const n = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:0"); return n || null; }, 30000).catch(() => 0);
+                await load();
+                v.voice = await X("var l=document.getElementById('language'); l.value='en'; l.dispatchEvent(new Event('change')); return 1").then(async () => { await sleep(1200); return X("var s=document.getElementById('voice'); var i=[...s.options].findIndex(function(o){return /^Piper LJSpeech/.test(o.textContent.trim())}); if(i<0) return 'no-match'; s.selectedIndex=i; s.dispatchEvent(new Event('change')); return s.options[i].textContent.trim()"); });
+                await X("var n=document.getElementById('piper-note'); var b=n?[...n.querySelectorAll('button')].filter(function(x){return /Download now/i.test(x.textContent)})[0]:null; if(b) b.click(); return 1");
+                for (let i2 = 0; i2 < 200; i2++) { await sleep(400); if (/is loaded/i.test(await X("return (document.getElementById('piper-note')||{textContent:''}).textContent"))) break; }
+                v.play = await play();
+                await sleep(1500);
+                v.wk = await X("return JSON.stringify(window.__wk||null)");
+                v.starts = await starts();
+                v.prog = await X("return document.getElementById('progress').textContent.trim().slice(0,60)");
+                await X("document.getElementById('stop').click(); return 1"); await sleep(2500);
+                v.wk_after_stop = await X("return JSON.stringify(window.__wk||null)");
+                p3[name] = v;
+                await stop();
+              }
+              out.phase3 = p3;
+              for (const k of Object.keys(p3)) { const v = JSON.stringify(p3[k]); console.log("P3 " + k + " = " + (v.length > 500 ? v.slice(0, 500) : v)); }
+
             } catch (e) { out.error = String(e.message || e).slice(0, 500); console.log(JSON.stringify(out)); try { fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1)); } catch (x) {} }
             finally { try { if (SID) await stop(); } catch (e) {} drv.kill("SIGKILL"); }
           })();
