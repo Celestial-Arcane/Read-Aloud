@@ -1,4 +1,5 @@
 name: gap-bench
+# Re-run trigger: measure the exact bytes on the branch after the thread-count correction.
 
 # Throwaway benchmark branch. Nothing here touches the release path, no secrets, no private input.
 on:
