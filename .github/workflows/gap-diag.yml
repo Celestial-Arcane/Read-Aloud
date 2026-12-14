@@ -317,6 +317,7 @@ jobs:
           open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
           FIX
           for t in cand fix v51; do cp -a test /tmp/$t/test; done
+          for t in cand fix v51; do ln -s "$GITHUB_WORKSPACE/node_modules" /tmp/$t/node_modules; done
           sha256sum /tmp/cand/piper/shim.js /tmp/fix/piper/shim.js /tmp/v51/piper/shim.js
       - name: Patch the harness in each tree, assertions untouched
         run: |
