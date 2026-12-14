@@ -350,7 +350,8 @@ jobs:
               out.url = (await get(`${BASE}/session/${SID}/url`)).value;
               out.ready = await execute("return document.readyState");
               out.has_probe = await execute("return typeof window.__wk === 'object' || typeof window.__wk === 'string'");
-              out.cap = await execute(`return JSON.stringify({coi: !!self.crossOriginIsolated, hc: navigator.hardwareConcurrency, sab: typeof SharedArrayBuffer, ua: navigator.userAgent})`);
+              out.cap = await execute(`return JSON.stringify({coi: !!self.crossOriginIsolated, hc: navigator.hardwareConcurrency, sab: typeof SharedArrayBuffer, browser_ns: typeof browser, browser_runtime: (typeof browser !== "undefined" && !!browser.runtime), chrome_ns: typeof chrome, ua: navigator.userAgent})`);
+              out.dom = await execute("return JSON.stringify({title: document.title, body_len: (document.body||{innerText:''}).innerText.length, html_len: (document.documentElement||{outerHTML:''}).outerHTML.length, scripts: document.scripts.length, has_file_input: !!document.getElementById('file-input'), has_voice: !!document.getElementById('voice'), errs: (window.__errs||[]).length})");
               if (!/reader\/reader.html/.test(out.url || "")) { out.error = "reader page did not open"; console.log(JSON.stringify(out)); fs.writeFileSync(`/tmp/lc-${TAG}.json`, JSON.stringify(out, null, 1)); return; }
               for (let i = 0; i < 40; i++) { await sleep(400); const v = await execute("return window.speechSynthesis ? speechSynthesis.getVoices().length : 0"); if (v) break; }
               out.voices = await execute("return window.speechSynthesis ? speechSynthesis.getVoices().length : 0");
