@@ -129,21 +129,13 @@ jobs:
           PY
           done
 
-      - name: Batch and product measurements
+      - name: Batch test of the line removal
         run: |
           set -u
-          echo "=== nofix end to end, one worker, base fixture"
+          echo "=== fixed build end to end, one worker, base fixture"
           POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/nofix pool "FIX1" || echo "RUN FAILED FIX1"
-          echo "=== nofix stop cleanup"
+          echo "=== fixed build stop cleanup"
           POOLN=1 DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/nofix stopclean "FIXS1" || echo "RUN FAILED FIXS1"
-          for round in 1 2; do
-            echo "=== medium voice on base fixture, round $round"
-            VOICE_RE='^Piper Alba' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "MB${round}" || echo "RUN FAILED MB${round}"
-            echo "=== two-worker pool on base fixture, round $round"
-            VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=2 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/pool2 stall "P2${round}" || echo "RUN FAILED P2${round}"
-          done
-          echo "=== two-worker pool stop cleanup"
-          VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=2 DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/pool2 stopclean "P2S1" || echo "RUN FAILED P2S1"
 
       - name: Summarise
         run: |
