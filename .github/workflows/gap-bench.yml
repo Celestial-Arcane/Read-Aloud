@@ -1,0 +1,119 @@
+name: gap-bench
+
+# Throwaway benchmark branch. Nothing here touches the release path, no secrets, no private input.
+on:
+  push:
+    branches: [gap-bench]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner specs
+        run: |
+          set -eu
+          echo "nproc: $(nproc)"
+          echo "processors in /proc/cpuinfo: $(grep -c ^processor /proc/cpuinfo)"
+          echo "cpu.max: $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo none)"
+          free -m | head -2
+
+      - name: Install Firefox ESR, geckodriver and an audio sink
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pulseaudio unzip zip xz-utils >/dev/null
+          FF=153.9.0esr
+          curl -fsSL -o /tmp/ff.tar.xz "https://ftp.mozilla.org/pub/firefox/releases/${FF}/linux-x86_64/en-US/firefox-${FF}.tar.xz"
+          sha256sum /tmp/ff.tar.xz
+          tar -xf /tmp/ff.tar.xz -C /tmp
+          /tmp/firefox/firefox --version || true
+          GV=v0.36.0
+          curl -fsSL -o /tmp/gd.tgz "https://github.com/mozilla/geckodriver/releases/download/${GV}/geckodriver-${GV}-linux64.tar.gz"
+          sha256sum /tmp/gd.tgz
+          tar -xzf /tmp/gd.tgz -C /tmp
+          chmod +x /tmp/geckodriver
+          echo "FIREFOX=/tmp/firefox/firefox" >> "$GITHUB_ENV"
+          echo "GECKODRIVER=/tmp/geckodriver" >> "$GITHUB_ENV"
+
+      - name: Start a null audio sink
+        run: |
+          set -u
+          pulseaudio --daemonize=yes --exit-idle-time=-1 || true
+          sleep 2
+          pactl load-module module-null-sink sink_name=rasink || true
+          pactl set-default-sink rasink || true
+          pactl list short sinks || true
+
+      - name: Build the extension
+        run: |
+          set -eux
+          sh scripts/build.sh
+          ls -l dist/*.zip
+          sha256sum dist/*.zip
+
+      - name: Prepare the pool build with the probe
+        run: |
+          set -eux
+          rm -rf /tmp/pool && mkdir -p /tmp/pool
+          unzip -q dist/*.zip -d /tmp/pool
+          patch -p1 -d /tmp/pool < test/bench/pool.patch
+          cp test/bench/probe.js /tmp/pool/piper/test-probe.js
+          python3 - <<'PY'
+          p = "/tmp/pool/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("probe injected")
+          PY
+
+      - name: One playback proof and the A/B, interleaved and repeated
+        run: |
+          set -u
+          for round in 1 2; do
+            for n in 1 2 4; do
+              echo "=== round $round, N=$n"
+              POOLN=$n DOC=$PWD/test/bench/fixture.txt timeout 400 node test/bench/gap-bench.js /tmp/pool pool "N${n}-R${round}" || echo "RUN FAILED N=$n round=$round"
+            done
+          done
+
+      - name: Summarise
+        run: |
+          set -u
+          ls -l /tmp/lc-*.json || true
+          python3 - <<'PY'
+          import glob, json
+          for f in sorted(glob.glob("/tmp/lc-*.json")):
+              d = json.load(open(f))
+              pool = json.loads(d.get("pool") or "{}")
+              ev = json.loads(d.get("events") or "[]")
+              starts = [e for e in ev if e["ev"] == "start"]
+              ends = [e for e in ev if e["ev"] == "end"]
+              gaps = [round(starts[i + 1]["p"] - ends[i]["p"]) for i in range(min(len(starts), len(ends)) - 1)]
+              gaps_s = sorted(gaps) if gaps else []
+              print(json.dumps({
+                  "file": f, "spec": d.get("spec"), "finished": d.get("finished"),
+                  "final_progress": d.get("final_progress"), "pool_n": pool.get("n"),
+                  "workers_created": (json.loads(d.get("wk") or "{}") or {}).get("created"),
+                  "rms": d.get("rms"), "starts": len(starts), "ends": len(ends),
+                  "gaps_ms": gaps,
+                  "gap_median": gaps_s[len(gaps_s) // 2] if gaps_s else None,
+                  "gap_mean": round(sum(gaps) / len(gaps)) if gaps else None,
+                  "gap_max": max(gaps) if gaps else None,
+              }))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gap-bench-results
+          path: /tmp/lc-*.json
+          if-no-files-found: warn
