@@ -275,11 +275,12 @@
   })();
 
   /* A pool of workers, but only where the engine really is single-threaded. An extension page
-     without SharedArrayBuffer (Firefox) runs the engine on one thread, so a second worker is
-     what removes the long wait before a long sentence while a short one plays. Where
-     SharedArrayBuffer exists (Chromium) the engine already uses several WASM threads, and a
-     second worker on top would oversubscribe the cores instead of speeding anything up, so the
-     pool stays at one worker there. */
+     without SharedArrayBuffer runs the engine on one thread, so a second worker is what
+     removes the long wait before a long sentence while a short one plays. Where
+     SharedArrayBuffer exists the engine already uses several WASM threads, and a second
+     worker on top would oversubscribe the cores instead of speeding anything up, so the pool
+     stays at one worker there. Neither Firefox nor Chrome gives an extension page shared
+     memory today, so in practice this gate is the core count. */
   var POOL_MAX = 2, pool = [], poolRR = 0;
   function poolSize() {
     var hc = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 1;
