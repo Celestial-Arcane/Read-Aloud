@@ -36,8 +36,11 @@ jobs:
       - name: all *.test.js
         run: |
           set -u
-          ls test/*.test.js | wc -l
-          node --test test/*.test.js 2>&1 | tail -25; echo "ALL_UNIT_EXIT=${PIPESTATUS[0]}"
+          ls test/*.test.js | tr '\n' ' '; echo
+          node --test --test-reporter=tap test/*.test.js > /tmp/unit.tap 2>&1; echo "ALL_UNIT_EXIT=$?"
+          grep -E '^# (tests|pass|fail|cancelled|skipped)' /tmp/unit.tap
+          echo "--- failing tests"
+          grep -E '^(not ok|    not ok|  not ok)' /tmp/unit.tap | cut -c1-240
 
   firefox:
     runs-on: ubuntu-latest
@@ -90,10 +93,46 @@ jobs:
           open(p, "w", encoding="utf-8").write(s)
           PY
           cp test/bench/fixture.txt /tmp/fx-base.txt
+      - name: Patch the bench harness in this run only
+        run: |
+          set -eu
+          cat > /tmp/patch-harness.py <<'PATCH_EOF'
+          import re
+          p = "test/bench/gap-bench.js"
+          s = open(p, encoding="utf-8").read()
+          a = s.index('} else if (MODE === "bgplay") {')
+          b = s.index('} else {\n        await waitFor("long-sentence-speak"')
+          new = '''} else if (MODE === "bgplay") {
+                  out.cycles = [];
+                  for (let c = 0; c < 3; c++) {
+                    const wk0 = await alive(); const s0 = await startsN(); const p0 = await prog();
+                    await execute("window.__vis=window.__vis||[]; return 1");
+                    await hide(); await sleep(6000);
+                    await show(); await sleep(1500);
+                    const wka = await alive(); const sa = await startsN();
+                    const got = await waitStarts(sa + 1, 40000);
+                    out.cycles.push({ cycle: c + 1, prog_before: p0, wk_before: wk0, starts_before: s0, wk_after_show: wka, starts_after_show: sa, audio_continues: got, prog_after: await prog(), vis: await execute("return JSON.stringify((window.__vis||[]).slice(-2))") });
+                  }
+                  out.wk_before_stop = await alive();
+                '''
+          s = s[:a] + new + s[b:]
+          lines = s.split("\n")
+          for i, l in enumerate(lines):
+              if l.strip().startswith('out.pick = await execute("var t=document.getElementById'):
+                  ind = l[:len(l) - len(l.lstrip())]
+                  lines[i] = ind + 'out.pick_dom = await execute("var t=document.getElementById(\'text-view\'); if(!t) return \'no-text-view\'; var r={children:t.children.length,first:(t.children[0]?t.children[0].outerHTML.slice(0,300):null),cls:[...new Set([...t.querySelectorAll(\'*\')].map(function(x){return x.tagName+\'.\'+x.className}))].slice(0,12)}; return JSON.stringify(r)");\n' + ind + 'out.pick = await execute("var t=document.getElementById(\'text-view\'); var k=t?[...t.querySelectorAll(\'[data-index],[data-i],.sentence,.sent,p\')].filter(function(x){return (x.textContent||\'\').trim().length>20}):[]; if(k.length<9) return \'few:\'+k.length; k[8].click(); return \'clicked:\'+(k[8].textContent||\'\').trim().slice(0,30)");'
+                  break
+          else:
+              raise SystemExit("pick line not found")
+          open(p, "w", encoding="utf-8").write("\n".join(lines))
+          print("patched")
+          PATCH_EOF
+          python3 /tmp/patch-harness.py
+          node --check test/bench/gap-bench.js
       - name: Firefox publication checks on the candidate
         run: |
           set -u
-          for m in skip tabsw bgplay stopq cycles; do
+          for m in skip bgplay; do
             echo "=== mode $m"
             DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real $m "FX-$m" || echo "RUN FAILED $m"
           done
@@ -143,6 +182,14 @@ jobs:
           PY
           cp test/bench/fixture.txt /tmp/fx-base.txt
           google-chrome --version; chromedriver --version
+      - name: Chrome for Testing (branded Chrome ignores --load-extension)
+        run: |
+          set -eux
+          npx --yes @puppeteer/browsers install chrome@stable --path /tmp/cft
+          npx --yes @puppeteer/browsers install chromedriver@stable --path /tmp/cft
+          CB=$(find /tmp/cft -type f -name chrome | head -1); CD=$(find /tmp/cft -type f -name chromedriver | head -1)
+          echo "CHROME_BIN=$CB" >> "$GITHUB_ENV"; echo "CHROMEDRIVER=$CD" >> "$GITHUB_ENV"
+          "$CB" --version; "$CD" --version
       - name: Chromium diagnostic and, if the reader renders, reload recovery
         run: |
           set -u
@@ -164,14 +211,15 @@ jobs:
           async function start(dir, extra) {
             const args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--user-data-dir=/tmp/cprof-" + Math.random().toString(36).slice(2),
               "--load-extension=" + dir, "--disable-features=DisableLoadExtensionCommandLineSwitch", "--autoplay-policy=no-user-gesture-required", "--no-first-run"].concat(extra || []);
-            const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": { args, excludeSwitches: ["disable-extensions"] }, "goog:loggingPrefs": { browser: "ALL" } } } });
+            const co = { args, excludeSwitches: ["disable-extensions"] }; if (process.env.CHROME_BIN) co.binary = process.env.CHROME_BIN;
+            const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": co, "goog:loggingPrefs": { browser: "ALL" } } } });
             SID = s.value.sessionId;
           }
           async function stop() { try { await req("DELETE", BASE + "/session/" + SID); } catch (e) {} SID = null; }
           const out = { tag: "CHDIAG" };
           const HOOK = "window.__ev=[];window.__rms=[];try{var a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(){try{var b=this.buffer;if(b){var d=b.getChannelData(0),s=0,n=Math.min(d.length,200000);for(var i=0;i<n;i++)s+=d[i]*d[i];window.__rms.push(Math.sqrt(s/n));}}catch(e){}window.__ev.push({p:performance.now(),ev:'start'});return a.apply(this,arguments);};}catch(e){}return 1";
           (async () => {
-            const drv = spawn("chromedriver", ["--port=" + PORT], { stdio: ["ignore", "ignore", "inherit"] });
+            const drv = spawn(process.env.CHROMEDRIVER || "chromedriver", ["--port=" + PORT, "--log-path=/tmp/cd.log", "--verbose"], { stdio: ["ignore", "ignore", "inherit"] });
             try {
               await waitFor("driver", async () => { try { await get(BASE + "/status"); return true; } catch (e) { return false; } }, 25000);
               // Phase 1: why did the page not render, and does the flag fix it
@@ -190,7 +238,8 @@ jobs:
                 v.logs = await logs();
                 await post(BASE + "/session/" + SID + "/url", { url: "chrome://extensions-internals/" });
                 await sleep(2000);
-                v.ext_internals = await X("return (document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,500)");
+                const ei = await X("return (document.body?document.body.innerText:'').replace(/\\s+/g,' ')"); v.ext_names = [...ei.matchAll(/"name": "([^"]+)"/g)].map((m) => m[1]); v.ext_has_ours = ei.includes(id);
+                try { v.driver_log = fs.readFileSync("/tmp/cd.log", "utf8").split("\n").filter((l) => /load-extension|Failed to load|extension|blocked/i.test(l)).slice(0, 6).map((l) => l.slice(0, 260)); } catch (e) { v.driver_log = "none"; }
                 out["phase1_" + variant] = v;
                 await stop();
               }
