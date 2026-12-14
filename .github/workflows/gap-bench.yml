@@ -5,6 +5,7 @@ name: gap-bench
 on:
   push:
     branches: [gap-bench]
+    paths-ignore: ['.github/workflows/gap-diag.yml']
   workflow_dispatch:
 
 permissions:
