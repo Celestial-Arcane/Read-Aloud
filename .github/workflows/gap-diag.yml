@@ -476,6 +476,14 @@ jobs:
             const i = t.indexOf('"name": "ReadAloud'); if (i < 0) return { id: null, names: [...t.matchAll(/"name": "([^"]+)"/g)].map((m) => m[1]) };
             const m = [...t.slice(0, i).matchAll(/"id": "([a-p]{32})"/g)].pop(); return { id: m ? m[1] : null, names: [...t.matchAll(/"name": "([^"]+)"/g)].map((m) => m[1]) };
           }
+          function emit(o) {
+            const walk = (pre, v) => {
+              if (v && typeof v === "object") { for (const k of Object.keys(v)) walk(pre ? pre + "." + k : k, v[k]); return; }
+              const t = typeof v === "string" ? v : JSON.stringify(v);
+              console.log("R " + pre + " = " + (t === undefined ? "undefined" : String(t).slice(0, 150)));
+            };
+            walk("", o);
+          }
           const out = { tag: "CHDIAG" };
           const HOOK = "window.__ev=[];window.__rms=[];try{var a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(){try{var b=this.buffer;if(b){var d=b.getChannelData(0),s=0,n=Math.min(d.length,200000);for(var i=0;i<n;i++)s+=d[i]*d[i];window.__rms.push(Math.sqrt(s/n));}}catch(e){}window.__ev.push({p:performance.now(),ev:'start'});return a.apply(this,arguments);};}catch(e){}return 1";
           (async () => {
@@ -501,11 +509,10 @@ jobs:
                 out.phase1 = v;
                 await stop();
               }
-              fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1));
-              console.log(JSON.stringify(out));
+              emit(out);
               // Phase 2: only if the reader rendered
               const built = out.phase1.has_file_input;
-              if (!built) { out.phase2 = "skipped: reader page did not render with the flag either"; console.log(JSON.stringify(out)); return; }
+              if (!built) { out.phase2 = "skipped: reader page did not render with the flag either"; emit(out); return; }
               await start(PROBE);
               const id = (await extId()).id; const p2 = { id };
               const url = "chrome-extension://" + id + "/reader/reader.html?pmode=play";
@@ -540,9 +547,7 @@ jobs:
               p2.wk_after_reload_stop = await wk();
               p2.logs = await logs();
               out.phase2 = p2;
-              for (const k of Object.keys(p2)) { if (k === "logs") continue; const v = JSON.stringify(p2[k]); console.log("P2 " + k + " = " + (v && v.length > 400 ? v.slice(0, 400) : v)); }
-              fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1));
-              console.log(JSON.stringify(out));
+              emit(out);
               // Phase 3: does Chromium stay single-worker when shared memory is absent? A/B on the gate.
               const p3 = {};
               const dirs = { candidate: PROBE, corrected: process.env.FIXDIR || PROBE };
@@ -576,9 +581,8 @@ jobs:
                 await stop();
               }
               out.phase3 = p3;
-              for (const k of Object.keys(p3)) { const v = JSON.stringify(p3[k]); console.log("P3 " + k + " = " + (v.length > 500 ? v.slice(0, 500) : v)); }
 
-            } catch (e) { out.error = String(e.message || e).slice(0, 500); console.log(JSON.stringify(out)); try { fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1)); } catch (x) {} }
+            } catch (e) { out.error = String(e.message || e).slice(0, 500); emit(out); try { fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1)); } catch (x) {} }
             finally { try { if (SID) await stop(); } catch (e) {} drv.kill("SIGKILL"); }
           })();
           CHROMEDIAG_EOF
