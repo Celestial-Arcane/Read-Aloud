@@ -75,25 +75,45 @@ jobs:
           print("probe injected")
           PY
 
-      - name: One playback proof and the A/B, interleaved and repeated
+      - name: Prepare fixtures
         run: |
-          set -u
-          for round in 1 2; do
-            for n in 1 2 4; do
-              echo "=== round $round, N=$n"
-              POOLN=$n DOC=$PWD/test/bench/fixture.txt timeout 400 node test/bench/gap-bench.js /tmp/pool pool "N${n}-R${round}" || echo "RUN FAILED N=$n round=$round"
-            done
-          done
+          set -eux
+          cp test/bench/fixture.txt /tmp/fx-base.txt
+          python3 - <<'PY'
+          import re
+          base = open("test/bench/fixture.txt", encoding="utf-8").read().strip()
+          parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", base) if p.strip()]
+          assert len(parts) == 20, len(parts)
+          p = parts[:]
+          long1 = p.pop(4)
+          p.insert(7, long1)
+          open("/tmp/fx-pos8.txt", "w", encoding="utf-8").write(" ".join(p) + "\n")
+          eq = ["Line A is short, all the same size, ready to play now.",
+                "Line B is short, all the same size, ready to play now.",
+                "Line C is short, all the same size, ready to play now.",
+                "Line D is short, all the same size, ready to play now."]
+          open("/tmp/fx-equal4.txt", "w", encoding="utf-8").write(" ".join(eq + parts[4:]) + "\n")
+          shorts = ["Stop here.", "Wait a bit.", "Small step.", "Quick note.", "One short line.", "A brief pause.", "Next line now.", "Keep going."]
+          flat = [shorts[i % len(shorts)] for i in range(20)]
+          open("/tmp/fx-flat.txt", "w", encoding="utf-8").write(" ".join(flat) + "\n")
+          for n in ("base", "pos8", "equal4", "flat"):
+              t = open("/tmp/fx-" + n + ".txt", encoding="utf-8").read()
+              print(n, len(t), len([x for x in re.split(r"(?<=[.!?])\s+", t.strip()) if x.strip()]))
+          PY
 
-      - name: Stop cleanup at N=1 and N=2
+      - name: Sentence 4 stall attribution passes
         run: |
           set -u
           for round in 1 2; do
-            for n in 1 2; do
-              echo "=== stop round $round, N=$n"
-              POOLN=$n DOC=$PWD/test/bench/fixture.txt timeout 300 node test/bench/gap-bench.js /tmp/pool stopclean "S${n}-R${round}" || echo "STOP RUN FAILED N=$n round=$round"
+            for fx in base pos8 equal4 flat; do
+              if [ "$fx" = "equal4" ] && [ "$round" = "2" ]; then continue; fi
+              DOCX=/tmp/fx-$fx.txt
+              echo "=== stall $fx round $round"
+              POOLN=1 DOC=$DOCX timeout 400 node test/bench/gap-bench.js /tmp/pool stall "T${fx}-R${round}" || echo "STALL RUN FAILED $fx round=$round"
             done
           done
+          echo "=== stall base N=2"
+          POOLN=2 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/pool stall "Tbase2-R1" || echo "STALL RUN FAILED base N=2"
 
       - name: Summarise
         run: |
@@ -131,6 +151,32 @@ jobs:
                               "gap_mean": round(sum(gaps) / len(gaps)) if gaps else None,
                               "gap_max": max(gaps) if gaps else None,
                               "rms_n": len(js(d, "rms") or []), "rss_peak": d.get("rss_peak")})
+              elif d.get("mode") == "stall":
+                  ev = js(d, "events") or []
+                  sp = [e for e in ev if e.get("ev") == "speak"]
+                  st = [e for e in ev if e.get("ev") == "start"]
+                  en = [e for e in ev if e.get("ev") == "end"]
+                  ct = d.get("click_t") or 0
+                  gaps = [round(st[i + 1]["p"] - en[i]["p"]) for i in range(min(len(st), len(en)) - 1)]
+                  msgs = js(d, "wkmsg") or []
+                  dec = js(d, "decode") or []
+                  lng = js(d, "long") or []
+                  row.update({"lens": [e.get("len") for e in sp],
+                              "starts": [round(e["p"] - ct) for e in st],
+                              "ends": [round(e["p"] - ct) for e in en],
+                              "gaps": gaps, "rms_n": len(js(d, "rms") or []),
+                              "msgs_total": len(msgs), "dec_total": len(dec), "long_total": len(lng),
+                              "rss_before": d.get("rss_before")})
+                  if gaps:
+                      gi = gaps.index(max(gaps))
+                      a2 = en[gi]["p"]
+                      b2 = st[gi + 1]["p"]
+                      row["max_gap"] = {"between": [gi + 1, gi + 2], "ms": gaps[gi]}
+                      row["window"] = {
+                          "msgs": [[round(m["p"] - a2), m["dir"], m["k"], m["s"]] for m in msgs if a2 - 3000 <= m["p"] <= b2],
+                          "dec": [[round(x["p"] - a2), (round(x["done"] - a2) if x.get("done") is not None else None), x.get("bytes"), x.get("dur")] for x in dec if a2 - 3000 <= x["p"] <= b2],
+                          "long": [[round(x["p"] - a2), x["d"]] for x in lng if a2 - 3000 <= x["p"] <= b2 + 500],
+                      }
               else:
                   row.update({"workers_created": wk.get("created"), "workers_killed": wk.get("killed"),
                               "starts_before_stop": d.get("starts_before_stop"),
