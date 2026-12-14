@@ -90,7 +90,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       await sleep(1200);
       return execute(`const s=document.getElementById("voice");
         const re=new RegExp(${JSON.stringify(process.env.VOICE_RE || "^Piper LJSpeech \\\\(")});
-        const i=[...s.options].findIndex(o=>re.test(o.textContent.trim())); if(i<0) return "no-match";
+        const i=[...s.options].findIndex(o=>re.test(o.textContent.trim())); if(i<0) return "no-match:" + [...s.options].map(o=>o.textContent.trim().slice(0,28)).slice(0,10).join("|");
         s.selectedIndex=i; s.dispatchEvent(new Event("change")); return s.options[i].textContent.trim().slice(0,60);`);
     };
     const play = async (label) => {
@@ -102,6 +102,31 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
     };
     // 1. one download into an empty store
     await ready();
+    if (MODE === "capability") {
+      out.cap = await execute(`return (function(){
+        var r = {coi: !!self.crossOriginIsolated, hc: navigator.hardwareConcurrency, sab: typeof SharedArrayBuffer};
+        try { var m = new WebAssembly.Memory({initial:1, maximum:1, shared:true}); r.wasm_shared = (m.buffer instanceof SharedArrayBuffer); } catch(e) { r.wasm_shared = "throw:" + String((e&&e.message)||e).slice(0,50); }
+        try { var ch = new MessageChannel(); ch.port1.postMessage(new SharedArrayBuffer(1)); r.sab_transfer = true; } catch(e) { r.sab_transfer = "throw:" + String((e&&e.message)||e).slice(0,50); }
+        try { r.wasm_threads = WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,4,1,3,1,1,10,11,1,9,0,65,0,254,16,2,0,26,11])); } catch(e) { r.wasm_threads = "throw"; }
+        try { r.atomics_wait = typeof Atomics === "object" && typeof Atomics.wait === "function"; } catch(e) {}
+        try { r.sab_bytes = (new SharedArrayBuffer(8)).byteLength; } catch(e) { r.sab_bytes = "throw"; }
+        return JSON.stringify(r);
+      })()`);
+      out.worker = await execute(`return new Promise(function(res){
+        try {
+          var src = "self.onmessage=function(){var r={sab:typeof SharedArrayBuffer,coi:!!self.crossOriginIsolated};try{var m=new WebAssembly.Memory({initial:1,maximum:1,shared:true});r.wasm_shared=(m.buffer instanceof SharedArrayBuffer);}catch(e){r.wasm_shared='throw';}self.postMessage(JSON.stringify(r));};";
+          var w = new Worker(URL.createObjectURL(new Blob([src], {type: "text/javascript"})));
+          w.onmessage = function(e){ res(e.data); try { w.terminate(); } catch(x) {} };
+          w.onerror = function(e){ res("worker-error:" + String(e.message||"").slice(0,80)); };
+          w.postMessage(1);
+          setTimeout(function(){ res("worker-timeout"); }, 8000);
+        } catch(e) { res("worker-throw:" + String((e&&e.message)||e).slice(0,80)); }
+      })`);
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
+      console.log(JSON.stringify(out));
+      fs.writeFileSync(`/tmp/lc-${TAG}.json`, JSON.stringify(out, null, 1));
+      return;
+    }
     await waitFor("voices", async () => { const v = await execute("return window.speechSynthesis ? speechSynthesis.getVoices().length : 0"); return v ? v : null; }, 45000);
     await loadDoc();
     out.voice = await pickVoice();
