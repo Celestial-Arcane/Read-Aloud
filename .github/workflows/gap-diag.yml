@@ -813,7 +813,8 @@ jobs:
                     let v;
                     try { v = await one(id, synthetic, stopAt); } catch (e) { v = { error: String(e.message).slice(0, 160) }; }
                     v.arm = arm; v.cond = synthetic ? "synthetic-no-sab" : "normal";
-                    console.log("STOP " + arm + " " + v.cond + " " + stopAt + " = " + JSON.stringify(v));
+                    const k = arm + "|" + v.cond + "|" + stopAt;
+                    for (const f of Object.keys(v)) { const t = typeof v[f] === "string" ? v[f] : JSON.stringify(v[f]); console.log("F " + k + "|" + f + " = " + (t === undefined ? "undefined" : String(t).slice(0, 90))); }
                   }
                   await close();
                 }
