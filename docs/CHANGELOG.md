@@ -1,3 +1,9 @@
+## 1.0.52 (2026-12-14) - The reader no longer claims a thread count it does not get
+
+- Reader: removed the line in the Piper worker bundle that set the voice engine's thread count from cross-origin isolation, and the comment beside it, which described a different experiment. Firefox gives an extension page no SharedArrayBuffer, so the engine runs a single thread there whatever the line says; it never changed behaviour, and the runtime's own default now applies. The same assignment is removed from the bundle source it was built from (third-party/SOURCE/piper-bundle-build/v2/went.js), so a rebuild cannot reintroduce the claim.
+- Tests: Firefox ESR on a four-core runner, built package, 20-sentence document: 20 of 20 sentences synthesised and played to the end, wall clock 67.0 s, first audio 2,407 ms, total inter-sentence silence 4,177 ms with a longest single pause of 3,409 ms, no errors. Stop mid-document: worker created 1, terminated 1, none alive, no new audio buffer after the click, content memory 794 MB before and 623 MB after.
+- Limit: one four-core cloud runner, Firefox only. The line was inert, so these numbers show the change altered nothing rather than proving an improvement. Chrome was not measured.
+
 ## 1.0.51 (2026-12-12) - A paused hidden tab gives its voice model back
 
 - Reader: a tab that is paused and hidden for more than 300 seconds now releases the Piper voice model instead of holding it. That returns the memory a resident model takes (roughly 200 to 400 MB) and costs about 2.4 seconds when you come back and press Play, because the sentence restarts from its beginning on a fresh worker. A tab that is playing, or paused and still visible, keeps its model exactly as before: only a tab that is paused and stays hidden past 300 seconds is affected.
