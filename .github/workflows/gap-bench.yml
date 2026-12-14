@@ -98,44 +98,33 @@ jobs:
               print(n, len(t), len([x for x in re.split(r"(?<=[.!?])\s+", t.strip()) if x.strip()]))
           PY
 
-      - name: Prepare builds
+      - name: Prepare the branch build
         run: |
           set -eux
-          for v in v0 nofix pool2; do
-            rm -rf /tmp/$v && mkdir -p /tmp/$v
-            unzip -q dist/*.zip -d /tmp/$v
-          done
-          patch -p1 -d /tmp/pool2 < test/bench/pool2.patch
+          rm -rf /tmp/real && mkdir -p /tmp/real
+          unzip -q dist/*.zip -d /tmp/real
+          curl -fsSL -o /tmp/real/piper/shim.js "https://raw.githubusercontent.com/Celestial-Arcane/Read-Aloud/Celestial-Arcane-patch-1/piper/shim.js"
+          sha256sum /tmp/real/piper/shim.js
+          cp test/bench/probe.js /tmp/real/piper/test-probe.js
           python3 - <<'PY'
-          p = "/tmp/nofix/piper/worker.js"
-          b = open(p, "rb").read()
-          lines = b.split(b"\n")
-          keep = [l for l in lines if b"scratch d54" not in l]
-          assert len(keep) == len(lines) - 1, len(lines) - len(keep)
-          open(p, "wb").write(b"\n".join(keep))
-          print("thread claim line removed")
-          PY
-          for v in v0 nofix pool2; do
-            cp test/bench/probe.js /tmp/$v/piper/test-probe.js
-            python3 - "$v" <<'PY'
-          import sys
-          p = "/tmp/" + sys.argv[1] + "/reader/reader.html"
+          p = "/tmp/real/reader/reader.html"
           s = open(p, encoding="utf-8").read()
           tag = '  <script src="../piper/test-probe.js"></script>\n'
           assert "test-probe" not in s
           s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
           open(p, "w", encoding="utf-8").write(s)
-          print("probe injected", sys.argv[1])
+          print("probe injected real")
           PY
-          done
 
-      - name: Batch test of the line removal
+      - name: Pool batch on the branch build
         run: |
           set -u
-          echo "=== fixed build end to end, one worker, base fixture"
-          POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/nofix pool "FIX1" || echo "RUN FAILED FIX1"
-          echo "=== fixed build stop cleanup"
-          POOLN=1 DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/nofix stopclean "FIXS1" || echo "RUN FAILED FIXS1"
+          echo "=== pool build, four cores, long document end to end"
+          POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/real pool "REAL1" || echo "RUN FAILED REAL1"
+          echo "=== pool build, Stop mid-document"
+          POOLN=1 DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real stopclean "REALS1" || echo "RUN FAILED REALS1"
+          echo "=== pool build, below the gate (hardwareConcurrency capped at 2)"
+          HCMAX=2 POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/real pool "REALF1" || echo "RUN FAILED REALF1"
 
       - name: Summarise
         run: |
