@@ -67,7 +67,7 @@ function loadVoice(id) {
     return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id).then(function (jb) {
       var cfg = JSON.parse(new TextDecoder().decode(jb));
       return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id).then(function (mb) {
-        /* Same rule as piper/worker.js: an extension page is not cross-origin isolated, in Firefox or in Chrome, so it gets no SharedArrayBuffer and the runtime runs one thread whatever this asks for. */ ort.env.wasm.wasmPaths = base; ort.env.wasm.numThreads = Math.min(4, (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 2); ort.env.wasm.proxy = false;
+        /* Same rule as piper/worker.js: an extension page is not cross-origin isolated, in Firefox or in Chrome, so it gets no SharedArrayBuffer and the engine runs a single thread; ask for more only where shared memory exists. */ ort.env.wasm.wasmPaths = base; ort.env.wasm.numThreads = typeof SharedArrayBuffer === "undefined" ? 1 : Math.min(4, (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 2); ort.env.wasm.proxy = false;
         return ort.InferenceSession.create(mb, { executionProviders: ["wasm"] }).catch(function (e) {
           // A stored file that cannot be loaded is removed so the next try downloads it again.
           return removeStored(dir, file).then(function () { throw e; });
