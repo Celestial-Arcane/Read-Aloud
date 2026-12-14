@@ -283,6 +283,46 @@ jobs:
             /tmp/all.tap
           if-no-files-found: warn
 
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Identify the tree
+        run: |
+          set -u
+          git rev-parse HEAD
+          sha256sum piper/shim.js piper/worker.js
+          sed -n '20,26p' test/e2e.test.js
+      - name: Install and Chrome for Testing
+        run: |
+          set -u
+          npm ci --ignore-scripts 2>&1 | tail -3
+          npx --yes @puppeteer/browsers install chrome@stable --path /tmp/cft 2>&1 | tail -2
+          CB=$(find /tmp/cft -type f -name chrome | head -1)
+          echo "E2E_BROWSER=$CB" >> "$GITHUB_ENV"
+          "$CB" --version
+      - name: The existing e2e file, default browser path
+        run: |
+          set -u
+          node --test --test-reporter=tap test/e2e.test.js > /tmp/e2e-default.tap 2>&1 || true
+          grep -E '^# (tests|pass|fail)|^ *not ok|Cannot find|ls:' /tmp/e2e-default.tap | cut -c1-240
+      - name: The existing e2e file, verified browser
+        run: |
+          set -u
+          node --test --test-reporter=tap test/e2e.test.js > /tmp/e2e-cft.tap 2>&1 || true
+          grep -E '^# (tests|pass|fail)|^ *not ok|error:|Error' /tmp/e2e-cft.tap | cut -c1-240
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gap-diag-e2e
+          path: |
+            /tmp/e2e-default.tap
+            /tmp/e2e-cft.tap
+          if-no-files-found: warn
+
   firefox:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -589,6 +629,80 @@ jobs:
           DOC=/tmp/fx-base.txt timeout 600 node /tmp/chrome-diag.js /tmp/plain /tmp/real || echo "RUN FAILED CHDIAG"
           echo "=== result file"
           cat /tmp/lc-CHDIAG.json 2>/dev/null || echo "no result file"
+      - name: Worker count in Chromium with shared memory deleted, both gates
+        run: |
+          set -u
+          cat > /tmp/chrome-sab.js <<'SAB_EOF'
+          "use strict";
+          const { spawn } = require("node:child_process");
+          const fs = require("node:fs");
+          const DOC = process.env.DOC || "/tmp/fx-base.txt";
+          const PORT = 9569, BASE = "http://127.0.0.1:" + PORT;
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          async function req(m, u, b) { const r = await fetch(u, { method: m, headers: { "content-type": "application/json" }, body: b ? JSON.stringify(b) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(m + " " + u.replace(BASE, "") + " " + r.status + " " + JSON.stringify(j).slice(0, 160)); return j; }
+          const get = (u) => req("GET", u), post = (u, b) => req("POST", u, b || {});
+          let SID = null;
+          const X = async (s) => (await post(BASE + "/session/" + SID + "/execute/sync", { script: s, args: [] })).value;
+          const waitFor = async (d, fn, ms) => { const e = Date.now() + ms; while (Date.now() < e) { const v = await fn(); if (v) return v; await sleep(250); } throw new Error("TIMEOUT " + d); };
+          async function start(dir) {
+            const co = { args: ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--user-data-dir=/tmp/cp-" + Math.random().toString(36).slice(2), "--load-extension=" + dir, "--disable-features=DisableLoadExtensionCommandLineSwitch", "--autoplay-policy=no-user-gesture-required", "--no-first-run"], excludeSwitches: ["disable-extensions"] };
+            if (process.env.CHROME_BIN) co.binary = process.env.CHROME_BIN;
+            const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": co } } });
+            SID = s.value.sessionId;
+          }
+          async function stop() { try { await req("DELETE", BASE + "/session/" + SID); } catch (e) {} SID = null; }
+          async function extId() {
+            await post(BASE + "/session/" + SID + "/url", { url: "chrome://extensions-internals/" });
+            await sleep(1800);
+            const t = await X("return document.body?document.body.innerText:''");
+            try { const e = JSON.parse(t).find((x) => /ReadAloud/.test(x.name)); if (e) return e.id; } catch (x) {}
+            const i = t.indexOf('"name": "ReadAloud'); if (i < 0) return null;
+            const m = [...t.slice(0, i).matchAll(/"id": "([a-p]{32})"/g)].pop(); return m ? m[1] : null;
+          }
+          (async () => {
+            const drv = spawn(process.env.CHROMEDRIVER || "chromedriver", ["--port=" + PORT], { stdio: ["ignore", "ignore", "inherit"] });
+            try {
+              await waitFor("driver", async () => { try { await get(BASE + "/status"); return true; } catch (e) { return false; } }, 25000);
+              for (const [name, dir] of [["candidate-gate", process.argv[2]], ["corrected-gate", process.argv[3]]]) {
+                const v = { name };
+                try {
+                  await start(dir);
+                  v.id = await extId();
+                  if (!v.id) { console.log("SAB " + name + " = extension not loaded"); await stop(); continue; }
+                  try { await post(BASE + "/session/" + SID + "/chromium/send_command", { cmd: "Page.addScriptToEvaluateOnNewDocument", params: { source: "try{delete self.SharedArrayBuffer;}catch(e){}" } }); v.prescript = "ok"; }
+                  catch (e) { v.prescript = "failed"; }
+                  await post(BASE + "/session/" + SID + "/url", { url: "chrome-extension://" + v.id + "/reader/reader.html?pmode=play" });
+                  await waitFor("ready", async () => (await X("return document.readyState")) === "complete", 30000);
+                  await sleep(1500);
+                  v.sab = await X("return typeof SharedArrayBuffer");
+                  v.coi = await X("return !!self.crossOriginIsolated");
+                  await waitFor("voices", async () => { const n = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:0"); return n || null; }, 30000).catch(() => 0);
+                  const el = async (css) => (await post(BASE + "/session/" + SID + "/element", { using: "css selector", value: css })).value["element-6066-11e4-a52e-4f735466cecf"];
+                  const i = await el("#file-input");
+                  await post(BASE + "/session/" + SID + "/element/" + i + "/value", { text: DOC });
+                  await waitFor("loaded", async () => /^Loaded/.test(await X("return document.getElementById('progress').textContent")), 40000);
+                  await X("var l=document.getElementById('language'); l.value='en'; l.dispatchEvent(new Event('change')); return 1");
+                  await sleep(1200);
+                  v.voice = await X("var s=document.getElementById('voice'); var i=[...s.options].findIndex(function(o){return /^Piper LJSpeech/.test(o.textContent.trim())}); if(i<0) return 'no-match'; s.selectedIndex=i; s.dispatchEvent(new Event('change')); return s.options[i].textContent.trim()");
+                  await X("var n=document.getElementById('piper-note'); var b=n?[...n.querySelectorAll('button')].filter(function(x){return /Download now/i.test(x.textContent)})[0]:null; if(b) b.click(); return 1");
+                  for (let k = 0; k < 200; k++) { await sleep(400); if (/is loaded/i.test(await X("return (document.getElementById('piper-note')||{textContent:''}).textContent"))) break; }
+                  await post(BASE + "/session/" + SID + "/element/" + (await el("#play-toggle")) + "/click", {});
+                  await waitFor("audio", async () => (await X("return (window.__ev||[]).length")) >= 2, 60000).catch(() => 0);
+                  await sleep(1200);
+                  v.workers_playing = await X("return JSON.stringify(window.__wk||null)");
+                  v.starts = await X("return (window.__ev||[]).length");
+                  await X("document.getElementById('stop').click(); return 1");
+                  await sleep(2500);
+                  v.workers_after_stop = await X("return JSON.stringify(window.__wk||null)");
+                } catch (e) { v.error = String(e.message).slice(0, 200); }
+                console.log("SAB " + name + " = " + JSON.stringify(v));
+                try { if (SID) await stop(); } catch (e) {}
+              }
+            } catch (e) { console.log("SAB fatal = " + String(e.message).slice(0, 200)); }
+            finally { try { if (SID) await stop(); } catch (e) {} drv.kill("SIGKILL"); }
+          })();
+          SAB_EOF
+          DOC=/tmp/fx-base.txt timeout 420 node /tmp/chrome-sab.js /tmp/real /tmp/fix || echo "RUN FAILED SAB"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
