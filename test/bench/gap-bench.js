@@ -165,11 +165,12 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       out.note_after_hidden_paused = await note();
       out.progress_after_hidden_paused = await prog();
       await execute("window.__ev=[]; return 1");
+      await execute("window.__resumeT=performance.now(); return 1");
       out.toggle_resume = await jsClick("play-toggle");
       let got = false;
       for (let k = 0; k < 120; k++) { await sleep(250); if ((await evCount("start")) > 0) { got = true; break; } }
       out.audio_after_release = got;
-      out.first_audio_after_release_ms = await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null");
+      out.first_audio_after_release_ms = await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return (e&&window.__resumeT!=null)?Math.round(e.p-window.__resumeT):null");
       await sleep(2500);
       out.progress_after_release = await prog();
       out.wk_end = await wk();
