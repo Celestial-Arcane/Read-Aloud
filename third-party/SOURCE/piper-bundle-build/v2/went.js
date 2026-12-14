@@ -67,7 +67,7 @@ function loadVoice(id) {
     return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id).then(function (jb) {
       var cfg = JSON.parse(new TextDecoder().decode(jb));
       return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id).then(function (mb) {
-        ort.env.wasm.wasmPaths = base; ort.env.wasm.numThreads = 1; ort.env.wasm.proxy = false;
+        ort.env.wasm.wasmPaths = base; ort.env.wasm.proxy = false;
         return ort.InferenceSession.create(mb, { executionProviders: ["wasm"] }).catch(function (e) {
           // A stored file that cannot be loaded is removed so the next try downloads it again.
           return removeStored(dir, file).then(function () { throw e; });
