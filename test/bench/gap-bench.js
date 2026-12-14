@@ -12,6 +12,19 @@ const EXT_ID = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "
 const FF_UUID = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
 const PORT = 9561, BASE = `http://127.0.0.1:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function rssSample() {
+  try {
+    const rows = execSync("ps -eo rss=,args=", { maxBuffer: 8 << 20 }).toString().split("\n");
+    let main = 0, content = 0, gd = 0, nContent = 0;
+    for (const r of rows) {
+      const m = r.trim().match(/^(\d+)\s+(.*)$/); if (!m) continue;
+      const kb = Number(m[1]), a = m[2];
+      if (a.includes("firefox")) { if (a.includes("-contentproc")) { content += kb; nContent++; } else main += kb; }
+      else if (a.includes("geckodriver")) gd += kb;
+    }
+    return { main_mb: Math.round(main / 1024), content_mb: Math.round(content / 1024), content_procs: nContent, total_mb: Math.round((main + content) / 1024), geckodriver_mb: Math.round(gd / 1024) };
+  } catch (e) { return { error: String((e && e.message) || e).slice(0, 120) }; }
+}
 async function req(method, url, body) {
   const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   const json = await res.json().catch(() => ({}));
@@ -99,7 +112,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
     out.note_after_dl = await note();
     out.stored = await stored();
     // 2. reload for the mode
-    const q = (MODE === "pool") ? ("?pmode=play&pool=" + (process.env.POOLN || "1")) : (MODE === "hidden" || MODE === "drop" || MODE === "pausehide" || MODE === "sweep" || MODE === "cycles") ? "?pmode=play&pdrop=2" : "?pmode=play";
+    const q = (MODE === "pool" || MODE === "stopclean") ? ("?pmode=play&pool=" + (process.env.POOLN || "1")) : (MODE === "hidden" || MODE === "drop" || MODE === "pausehide" || MODE === "sweep" || MODE === "cycles") ? "?pmode=play&pdrop=2" : "?pmode=play";
     await execute("location.href=" + JSON.stringify(readerURL(q)) + "; return 1");
     await sleep(1200); await ready(); await sleep(500);
     await execute(HOOK);
@@ -163,22 +176,56 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       }
     } else if (MODE === "pool") {
       await sleep(600);
-      await execute("window.__ev=[]; window.__errs=[]; return 1");
+      await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+      out.rss_before = rssSample();
+      out.click_t = await execute("return Math.round(performance.now())");
+      const t0 = Date.now();
       await click("#play-toggle");
-      let done = false;
-      for (let k = 0; k < 420; k++) {
+      let done = false, peak = out.rss_before;
+      for (let k = 0; k < 480; k++) {
         await sleep(250);
+        if (k % 4 === 0) { const smp = rssSample(); if ((smp.total_mb || 0) > (peak.total_mb || 0)) peak = smp; }
         const p = await prog();
         if (/— idle/.test(p)) { done = true; break; }
       }
+      out.wall_ms = Date.now() - t0;
+      out.rss_peak = peak;
       out.finished = done;
       out.final_progress = await prog();
+      await sleep(3000);
+      out.rss_settled = rssSample();
       out.pool = await execute("return JSON.stringify(window.__pool||null)");
       out.wk = await wk();
       out.events = await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p),tx:(x.tx||'').slice(0,30)}}))");
       out.note = await note();
       out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
       out.rms = await execute("return JSON.stringify(window.__rms||[])");
+    } else if (MODE === "stopclean") {
+      await sleep(600);
+      await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+      out.rss_before = rssSample();
+      await click("#play-toggle");
+      await waitFor("first-start", async () => (await evCount("start")) > 0, 40000);
+      let before = 0;
+      for (let k = 0; k < 250; k++) { await sleep(200); before = await evCount("start"); if (before >= 2) break; }
+      out.starts_before_stop = before;
+      out.progress_before_stop = await prog();
+      out.rms_before_stop = Number(await execute("return (window.__rms||[]).length"));
+      out.wk_before_stop = await wk();
+      out.stop_click = await jsClick("stop");
+      const tStop = Date.now();
+      await sleep(2500);
+      out.rms_after_stop = Number(await execute("return (window.__rms||[]).length"));
+      out.starts_after_stop = await evCount("start");
+      out.ends_after_stop = await evCount("end");
+      out.progress_after_stop = await prog();
+      out.wk_after_stop = await wk();
+      out.rss_after_stop = rssSample();
+      await sleep(3000);
+      out.wk_settled = await wk();
+      out.rss_settled = rssSample();
+      out.stop_elapsed_ms = Date.now() - tStop;
+      out.spec = await execute("return {hc: navigator.hardwareConcurrency, coi: self.crossOriginIsolated, ua: navigator.userAgent}");
     } else if (MODE === "sweep") {
       const delays = (process.env.DELAYS || "120,250,400").split(",").map(Number);
       out.attempts = [];
