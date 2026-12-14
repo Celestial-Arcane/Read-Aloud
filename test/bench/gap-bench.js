@@ -89,7 +89,7 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
       await execute(`const l=document.getElementById("language"); l.value=${JSON.stringify(process.env.VOICE_LANG || "en")}; l.dispatchEvent(new Event("change")); return l.value;`);
       await sleep(1200);
       return execute(`const s=document.getElementById("voice");
-        const re=new RegExp(${JSON.stringify(process.env.VOICE_RE || "^Piper LJSpeech \\\\(")});
+        const re=new RegExp(${JSON.stringify(process.env.VOICE_RE || "^Piper LJSpeech")});
         const i=[...s.options].findIndex(o=>re.test(o.textContent.trim())); if(i<0) return "no-match:" + [...s.options].map(o=>o.textContent.trim().slice(0,28)).slice(0,10).join("|");
         s.selectedIndex=i; s.dispatchEvent(new Event("change")); return s.options[i].textContent.trim().slice(0,60);`);
     };
