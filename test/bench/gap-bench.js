@@ -67,7 +67,9 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
 (async () => {
   execSync("zip -qr /tmp/ra-pl-ext.zip manifest.json shared content popup reader icons vendor piper", { cwd: EXT_DIR });
   execSync(`rm -rf /tmp/ff-lc-prof && mkdir -p /tmp/ff-lc-prof/extensions && cp /tmp/ra-pl-ext.zip "/tmp/ff-lc-prof/extensions/${EXT_ID}.xpi"`);
-  fs.writeFileSync("/tmp/ff-lc-prof/user.js", ['user_pref("xpinstall.signatures.required", false);','user_pref("extensions.autoDisableScopes", 0);','user_pref("extensions.enabledScopes", 15);','user_pref("browser.shell.checkDefaultBrowser", false);','user_pref("app.update.disabledForTesting", true);','user_pref("browser.newtabpage.enabled", false);','user_pref("media.webspeech.synth.enabled", true);',`user_pref("extensions.webextensions.uuids", '{"${EXT_ID}":"${FF_UUID}"}');`].join("\n"));
+  var prefs = ['user_pref("xpinstall.signatures.required", false);','user_pref("extensions.autoDisableScopes", 0);','user_pref("extensions.enabledScopes", 15);','user_pref("browser.shell.checkDefaultBrowser", false);','user_pref("app.update.disabledForTesting", true);','user_pref("browser.newtabpage.enabled", false);','user_pref("media.webspeech.synth.enabled", true);',`user_pref("extensions.webextensions.uuids", '{"${EXT_ID}":"${FF_UUID}"}');`];
+  if (process.env.HCMAX) prefs.push('user_pref("dom.maxHardwareConcurrency", ' + Number(process.env.HCMAX) + ');');
+  fs.writeFileSync("/tmp/ff-lc-prof/user.js", prefs.join("\n"));
   execSync("rm -f /tmp/ff-lc-prof.zip && cd /tmp/ff-lc-prof && zip -qr /tmp/ff-lc-prof.zip .");
   const profileB64 = fs.readFileSync("/tmp/ff-lc-prof.zip").toString("base64");
   const gecko = spawn(GECKODRIVER, ["-p", String(PORT)], { stdio: ["ignore", "ignore", "inherit"] });
