@@ -2608,9 +2608,10 @@
           var persist = persistFresh(dir, jres, mres, jfile, file, jb, mb);
           return persist.then(function() {
           j.wasm.wasmPaths = base;
-          /* The thread count this engine asks for. Firefox gives an extension page no
-             SharedArrayBuffer, so the runtime runs a single thread there whatever this says.
-             Chromium does have SharedArrayBuffer, so this is the count it actually uses. */
+          /* Thread count for the engine. An extension page is not cross-origin isolated, in
+             Firefox or in Chrome, so it gets no SharedArrayBuffer and the runtime runs one
+             thread whatever this asks for. This is the count it would use if the page had
+             shared memory. */
           j.wasm.numThreads = Math.min(4, (navigator.hardwareConcurrency || 2));
           j.wasm.proxy = false;
           return xa.create(mb, { executionProviders: ["wasm"] }).catch(function(e) {
