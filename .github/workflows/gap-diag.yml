@@ -1,0 +1,250 @@
+name: gap-diag
+
+# Test-only diagnostics on the bench branch. Reads the staged candidate from Celestial-Arcane-patch-1; changes nothing there.
+on:
+  push:
+    branches: [gap-bench]
+    paths: ['.github/workflows/gap-diag.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [Celestial-Arcane-patch-1, main]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - name: Identify the tree
+        run: |
+          set -u
+          git rev-parse HEAD
+          node --version
+          sha256sum piper/shim.js piper/worker.js manifest.json
+      - name: Install
+        run: npm ci --ignore-scripts 2>&1 | tail -5
+      - name: npm test
+        run: |
+          set -u
+          npm test 2>&1 | tail -40; echo "NPM_TEST_EXIT=${PIPESTATUS[0]}"
+      - name: all *.test.js
+        run: |
+          set -u
+          ls test/*.test.js | wc -l
+          node --test test/*.test.js 2>&1 | tail -25; echo "ALL_UNIT_EXIT=${PIPESTATUS[0]}"
+
+  firefox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+          path: cand
+      - name: Install Firefox ESR, geckodriver and an audio sink
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pulseaudio unzip zip xz-utils >/dev/null
+          FF=153.9.0esr
+          curl -fsSL -o /tmp/ff.tar.xz "https://ftp.mozilla.org/pub/firefox/releases/${FF}/linux-x86_64/en-US/firefox-${FF}.tar.xz"
+          tar -xf /tmp/ff.tar.xz -C /tmp
+          /tmp/firefox/firefox --version || true
+          GV=v0.36.0
+          curl -fsSL -o /tmp/gd.tgz "https://github.com/mozilla/geckodriver/releases/download/${GV}/geckodriver-${GV}-linux64.tar.gz"
+          tar -xzf /tmp/gd.tgz -C /tmp
+          chmod +x /tmp/geckodriver
+          echo "FIREFOX=/tmp/firefox/firefox" >> "$GITHUB_ENV"
+          echo "GECKODRIVER=/tmp/geckodriver" >> "$GITHUB_ENV"
+      - name: Start a null audio sink
+        run: |
+          set -u
+          pulseaudio --daemonize=yes --exit-idle-time=-1 || true
+          sleep 2
+          pactl load-module module-null-sink sink_name=rasink || true
+          pactl set-default-sink rasink || true
+      - name: Build the candidate exactly as staged
+        run: |
+          set -eux
+          cd cand
+          sha256sum piper/shim.js piper/worker.js
+          sh scripts/build.sh
+          cd ..
+          rm -rf /tmp/real && mkdir -p /tmp/real
+          unzip -q cand/dist/*.zip -d /tmp/real
+          sha256sum /tmp/real/piper/shim.js /tmp/real/piper/worker.js
+          cp test/bench/probe.js /tmp/real/piper/test-probe.js
+          python3 - <<'PY'
+          p = "/tmp/real/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          cp test/bench/fixture.txt /tmp/fx-base.txt
+      - name: Firefox publication checks on the candidate
+        run: |
+          set -u
+          for m in skip tabsw bgplay stopq cycles; do
+            echo "=== mode $m"
+            DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real $m "FX-$m" || echo "RUN FAILED $m"
+          done
+      - name: Summarise
+        run: |
+          set -u
+          python3 - <<'PY'
+          import glob, json
+          for f in sorted(glob.glob("/tmp/lc-FX-*.json")):
+              d = json.load(open(f))
+              d.pop("rms", None)
+              print(json.dumps(d))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gap-diag-firefox
+          path: /tmp/lc-FX-*.json
+          if-no-files-found: warn
+
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+          path: cand
+      - name: Build the candidate, a plain copy and a probe copy
+        run: |
+          set -eux
+          sudo apt-get update -qq && sudo apt-get install -y -qq unzip zip >/dev/null
+          cd cand && sh scripts/build.sh && cd ..
+          rm -rf /tmp/plain /tmp/real && mkdir -p /tmp/plain /tmp/real
+          unzip -q cand/dist/*.zip -d /tmp/plain
+          unzip -q cand/dist/*.zip -d /tmp/real
+          sha256sum /tmp/plain/piper/shim.js /tmp/plain/piper/worker.js
+          cp test/bench/probe.js /tmp/real/piper/test-probe.js
+          python3 - <<'PY'
+          p = "/tmp/real/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          cp test/bench/fixture.txt /tmp/fx-base.txt
+          google-chrome --version; chromedriver --version
+      - name: Chromium diagnostic and, if the reader renders, reload recovery
+        run: |
+          set -u
+          cat > /tmp/chrome-diag.js <<'CHROMEDIAG_EOF'
+          "use strict";
+          const { spawn } = require("node:child_process");
+          const fs = require("node:fs"), crypto = require("node:crypto");
+          const PLAIN = process.argv[2], PROBE = process.argv[3];
+          const DOC = process.env.DOC || "/tmp/fx-base.txt";
+          const PORT = 9563, BASE = "http://127.0.0.1:" + PORT;
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const idFor = (p) => [...crypto.createHash("sha256").update(p, "utf8").digest("hex").slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join("");
+          async function req(m, u, b) { const r = await fetch(u, { method: m, headers: { "content-type": "application/json" }, body: b ? JSON.stringify(b) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(m + " " + u.replace(BASE, "") + " -> " + r.status + " " + JSON.stringify(j).slice(0, 200)); return j; }
+          const get = (u) => req("GET", u), post = (u, b) => req("POST", u, b || {});
+          let SID = null;
+          const X = async (s) => (await post(BASE + "/session/" + SID + "/execute/sync", { script: s, args: [] })).value;
+          const waitFor = async (d, fn, ms) => { const e = Date.now() + ms; let l; while (Date.now() < e) { l = await fn(); if (l) return l; await sleep(250); } throw new Error("TIMEOUT " + d); };
+          async function logs() { try { const r = await post(BASE + "/session/" + SID + "/se/log", { type: "browser" }); return (r.value || []).map((x) => x.level + " " + String(x.message).slice(0, 220)).slice(0, 12); } catch (e) { return ["log-unavailable:" + String(e.message).slice(0, 80)]; } }
+          async function start(dir, extra) {
+            const args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--user-data-dir=/tmp/cprof-" + Math.random().toString(36).slice(2),
+              "--load-extension=" + dir, "--disable-features=DisableLoadExtensionCommandLineSwitch", "--autoplay-policy=no-user-gesture-required", "--no-first-run"].concat(extra || []);
+            const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": { args, excludeSwitches: ["disable-extensions"] }, "goog:loggingPrefs": { browser: "ALL" } } } });
+            SID = s.value.sessionId;
+          }
+          async function stop() { try { await req("DELETE", BASE + "/session/" + SID); } catch (e) {} SID = null; }
+          const out = { tag: "CHDIAG" };
+          const HOOK = "window.__ev=[];window.__rms=[];try{var a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(){try{var b=this.buffer;if(b){var d=b.getChannelData(0),s=0,n=Math.min(d.length,200000);for(var i=0;i<n;i++)s+=d[i]*d[i];window.__rms.push(Math.sqrt(s/n));}}catch(e){}window.__ev.push({p:performance.now(),ev:'start'});return a.apply(this,arguments);};}catch(e){}return 1";
+          (async () => {
+            const drv = spawn("chromedriver", ["--port=" + PORT], { stdio: ["ignore", "ignore", "inherit"] });
+            try {
+              await waitFor("driver", async () => { try { await get(BASE + "/status"); return true; } catch (e) { return false; } }, 25000);
+              // Phase 1: why did the page not render, and does the flag fix it
+              for (const variant of ["flag", "noflag"]) {
+                const v = {};
+                await start(PLAIN, variant === "noflag" ? [] : []);
+                if (variant === "noflag") { await stop(); await (async () => { const args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--user-data-dir=/tmp/cprof-nf", "--load-extension=" + PLAIN]; const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": { args }, "goog:loggingPrefs": { browser: "ALL" } } } }); SID = s.value.sessionId; })(); }
+                const id = idFor(PLAIN);
+                await post(BASE + "/session/" + SID + "/url", { url: "chrome-extension://" + id + "/reader/reader.html" });
+                await sleep(3500);
+                v.url = (await get(BASE + "/session/" + SID + "/url")).value;
+                v.title = await X("return document.title");
+                v.body = await X("return (document.body?document.body.innerText:'').trim().slice(0,260)");
+                v.has_file_input = await X("return !!document.getElementById('file-input')");
+                v.voices = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:-1");
+                v.logs = await logs();
+                await post(BASE + "/session/" + SID + "/url", { url: "chrome://extensions-internals/" });
+                await sleep(2000);
+                v.ext_internals = await X("return (document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,500)");
+                out["phase1_" + variant] = v;
+                await stop();
+              }
+              fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1));
+              console.log(JSON.stringify(out));
+              // Phase 2: only if the reader rendered
+              const built = out.phase1_flag.has_file_input;
+              if (!built) { out.phase2 = "skipped: reader page did not render with the flag either"; console.log(JSON.stringify(out)); return; }
+              await start(PROBE);
+              const id = idFor(PROBE); const p2 = {};
+              const url = "chrome-extension://" + id + "/reader/reader.html?pmode=play";
+              await post(BASE + "/session/" + SID + "/url", { url });
+              await waitFor("ready", async () => (await X("return document.readyState")) === "complete", 30000);
+              p2.voices_at_load = await waitFor("voices", async () => { const n = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:0"); return n || null; }, 30000).catch(() => 0);
+              const el = async (css) => (await post(BASE + "/session/" + SID + "/element", { using: "css selector", value: css })).value["element-6066-11e4-a52e-4f735466cecf"];
+              const load = async () => { const i = await el("#file-input"); await post(BASE + "/session/" + SID + "/element/" + i + "/value", { text: DOC }); await waitFor("loaded", async () => /^Loaded/.test(await X("return document.getElementById('progress').textContent")), 40000); };
+              await load();
+              p2.voice = await X("var l=document.getElementById('language'); l.value='en'; l.dispatchEvent(new Event('change')); return 1").then(async () => { await sleep(1200); return X("var s=document.getElementById('voice'); var i=[...s.options].findIndex(function(o){return /^Piper LJSpeech/.test(o.textContent.trim())}); if(i<0) return 'no-match:'+[...s.options].map(function(o){return o.textContent.trim().slice(0,24)}).slice(0,8).join('|'); s.selectedIndex=i; s.dispatchEvent(new Event('change')); return s.options[i].textContent.trim()"); });
+              p2.dl = await X("var n=document.getElementById('piper-note'); var b=n?[...n.querySelectorAll('button')].filter(function(x){return /Download now/i.test(x.textContent)})[0]:null; if(!b) return 'no-button'; b.click(); return 'clicked'");
+              for (let i = 0; i < 200; i++) { await sleep(400); if (/is loaded/i.test(await X("return (document.getElementById('piper-note')||{textContent:''}).textContent"))) break; }
+              p2.note = await X("return (document.getElementById('piper-note')||{textContent:''}).textContent.trim().slice(0,120)");
+              const wk = async () => JSON.parse((await X("return JSON.stringify(window.__wk||null)")) || "null");
+              const starts = () => X("return (window.__ev||[]).length");
+              const play = async () => { await X(HOOK); await post(BASE + "/session/" + SID + "/element/" + (await el("#play-toggle")) + "/click", {}); const e = Date.now() + 60000; while (Date.now() < e) { if ((await starts()) >= 2) return true; await sleep(250); } return false; };
+              p2.play1 = await play();
+              p2.wk_playing = await wk(); p2.rms_n = await X("return (window.__rms||[]).length");
+              p2.prog_playing = await X("return document.getElementById('progress').textContent.trim().slice(0,60)");
+              await X("document.getElementById('stop').click(); return 1"); await sleep(3000);
+              p2.wk_after_stop = await wk();
+              p2.starts_after_stop = await starts();
+              // reload recovery
+              await X("location.reload(); return 1"); await sleep(1500);
+              await waitFor("ready2", async () => { try { return (await X("return document.readyState")) === "complete"; } catch (e) { return false; } }, 30000);
+              await sleep(1500);
+              await load();
+              p2.reload_play = await play();
+              p2.wk_after_reload_play = await wk();
+              p2.prog_after_reload = await X("return document.getElementById('progress').textContent.trim().slice(0,60)");
+              await X("document.getElementById('stop').click(); return 1"); await sleep(3000);
+              p2.wk_after_reload_stop = await wk();
+              p2.logs = await logs();
+              out.phase2 = p2;
+              fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1));
+              console.log(JSON.stringify(out));
+            } catch (e) { out.error = String(e.message || e).slice(0, 500); console.log(JSON.stringify(out)); try { fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1)); } catch (x) {} }
+            finally { try { if (SID) await stop(); } catch (e) {} drv.kill("SIGKILL"); }
+          })();
+          CHROMEDIAG_EOF
+          DOC=/tmp/fx-base.txt timeout 600 node /tmp/chrome-diag.js /tmp/plain /tmp/real || echo "RUN FAILED CHDIAG"
+          echo "=== result file"
+          cat /tmp/lc-CHDIAG.json 2>/dev/null || echo "no result file"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gap-diag-chromium
+          path: /tmp/lc-CHDIAG.json
+          if-no-files-found: warn
