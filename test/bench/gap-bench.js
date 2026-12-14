@@ -229,12 +229,19 @@ const show = async () => { await post(`${BASE}/session/${SID}/window`, { handle:
     } else if (MODE === "stall") {
       await sleep(600);
       await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; window.__wkmsg=[]; window.__dec=[]; window.__long=[]; return 1");
+      out.rss_before = rssSample();
       out.click_t = await execute("return Math.round(performance.now())");
       const t0 = Date.now();
       await click("#play-toggle");
-      let done = false;
-      for (let k = 0; k < 480; k++) { await sleep(250); if (/— idle/.test(await prog())) { done = true; break; } }
+      let done = false, peak = out.rss_before;
+      for (let k = 0; k < 480; k++) {
+        await sleep(250);
+        if (k % 4 === 0) { const smp = rssSample(); if ((smp.total_mb || 0) > (peak.total_mb || 0)) peak = smp; }
+        if (/— idle/.test(await prog())) { done = true; break; } }
       out.wall_ms = Date.now() - t0;
+      out.rss_peak = peak;
+      await sleep(3000);
+      out.rss_settled = rssSample();
       out.finished = done;
       out.final_progress = await prog();
       out.pool = await execute("return JSON.stringify(window.__pool||null)");
