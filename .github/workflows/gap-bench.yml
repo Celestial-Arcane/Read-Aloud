@@ -58,23 +58,6 @@ jobs:
           ls -l dist/*.zip
           sha256sum dist/*.zip
 
-      - name: Prepare the pool build with the probe
-        run: |
-          set -eux
-          rm -rf /tmp/pool && mkdir -p /tmp/pool
-          unzip -q dist/*.zip -d /tmp/pool
-          patch -p1 -d /tmp/pool < test/bench/pool.patch
-          cp test/bench/probe.js /tmp/pool/piper/test-probe.js
-          python3 - <<'PY'
-          p = "/tmp/pool/reader/reader.html"
-          s = open(p, encoding="utf-8").read()
-          tag = '  <script src="../piper/test-probe.js"></script>\n'
-          assert "test-probe" not in s
-          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
-          open(p, "w", encoding="utf-8").write(s)
-          print("probe injected")
-          PY
-
       - name: Prepare fixtures
         run: |
           set -eux
@@ -115,70 +98,52 @@ jobs:
               print(n, len(t), len([x for x in re.split(r"(?<=[.!?])\s+", t.strip()) if x.strip()]))
           PY
 
-      - name: Prepare the plain build with the probe
+      - name: Prepare builds
         run: |
           set -eux
-          rm -rf /tmp/v0 && mkdir -p /tmp/v0
-          unzip -q dist/*.zip -d /tmp/v0
-          cp test/bench/probe.js /tmp/v0/piper/test-probe.js
-          python3 - <<'PY'
-          p = "/tmp/v0/reader/reader.html"
-          s = open(p, encoding="utf-8").read()
-          tag = '  <script src="../piper/test-probe.js"></script>\n'
-          assert "test-probe" not in s
-          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
-          open(p, "w", encoding="utf-8").write(s)
-          print("probe injected v0")
-          PY
-
-      - name: Prepare thread variants
-        run: |
-          set -eux
-          for n in 2 4; do
-            rm -rf /tmp/t$n && mkdir -p /tmp/t$n
-            unzip -q dist/*.zip -d /tmp/t$n
+          for v in v0 nofix pool2; do
+            rm -rf /tmp/$v && mkdir -p /tmp/$v
+            unzip -q dist/*.zip -d /tmp/$v
           done
+          patch -p1 -d /tmp/pool2 < test/bench/pool2.patch
           python3 - <<'PY'
-          for n in (2, 4):
-              p = "/tmp/t%d/piper/worker.js" % n
-              b = open(p, "rb").read()
-              old = b"j.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, (navigator.hardwareConcurrency || 2)) : 1;"
-              assert b.count(old) == 1, (n, b.count(old))
-              b = b.replace(old, ("j.wasm.numThreads = %d; /* bench variant */" % n).encode())
-              open(p, "wb").write(b)
-              print("threads patched", n)
+          p = "/tmp/nofix/piper/worker.js"
+          b = open(p, "rb").read()
+          lines = b.split(b"\n")
+          keep = [l for l in lines if b"scratch d54" not in l]
+          assert len(keep) == len(lines) - 1, len(lines) - len(keep)
+          open(p, "wb").write(b"\n".join(keep))
+          print("thread claim line removed")
           PY
-          for n in 2 4; do
-            cp test/bench/probe.js /tmp/t$n/piper/test-probe.js
-            python3 - "$n" <<'PY'
+          for v in v0 nofix pool2; do
+            cp test/bench/probe.js /tmp/$v/piper/test-probe.js
+            python3 - "$v" <<'PY'
           import sys
-          p = "/tmp/t" + sys.argv[1] + "/reader/reader.html"
+          p = "/tmp/" + sys.argv[1] + "/reader/reader.html"
           s = open(p, encoding="utf-8").read()
           tag = '  <script src="../piper/test-probe.js"></script>\n'
           assert "test-probe" not in s
           s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
           open(p, "w", encoding="utf-8").write(s)
-          print("probe injected t" + sys.argv[1])
+          print("probe injected", sys.argv[1])
           PY
           done
 
-      - name: Capability and synthesis speed
+      - name: Batch and product measurements
         run: |
           set -u
-          echo "=== capability"
-          timeout 200 node test/bench/gap-bench.js /tmp/v0 capability CAP1 || echo "CAP RUN FAILED"
+          echo "=== nofix end to end, one worker, base fixture"
+          POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/nofix pool "FIX1" || echo "RUN FAILED FIX1"
+          echo "=== nofix stop cleanup"
+          POOLN=1 DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/nofix stopclean "FIXS1" || echo "RUN FAILED FIXS1"
           for round in 1 2; do
-            echo "=== high round $round"
-            VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "H${round}" || echo "SPEED RUN FAILED high $round"
-            echo "=== medium round $round"
-            VOICE_RE='^Piper Alba' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "M${round}" || echo "SPEED RUN FAILED medium $round"
+            echo "=== medium voice on base fixture, round $round"
+            VOICE_RE='^Piper Alba' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/v0 stall "MB${round}" || echo "RUN FAILED MB${round}"
+            echo "=== two-worker pool on base fixture, round $round"
+            VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=2 DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/pool2 stall "P2${round}" || echo "RUN FAILED P2${round}"
           done
-          for round in 1 2; do
-            for n in 2 4; do
-              echo "=== threads $n round $round"
-              VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=1 DOC=/tmp/fx-speed.txt timeout 400 node test/bench/gap-bench.js /tmp/t$n stall "T${n}-R${round}" || echo "THREADS RUN FAILED $n round $round"
-            done
-          done
+          echo "=== two-worker pool stop cleanup"
+          VOICE_RE='^Piper LJSpeech \(' VOICE_LANG=en POOLN=2 DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/pool2 stopclean "P2S1" || echo "RUN FAILED P2S1"
 
       - name: Summarise
         run: |
