@@ -1,0 +1,246 @@
+name: cap
+
+# Bench-only: the 30-character synthesis cap, against v1.0.51.
+on:
+  push:
+    branches: [gap-bench]
+    paths: ['.github/workflows/cap.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  inflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [cand, v51]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Install Firefox ESR, geckodriver and an audio sink
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pulseaudio unzip zip xz-utils >/dev/null
+          FF=153.9.0esr
+          curl -fsSL -o /tmp/ff.tar.xz "https://ftp.mozilla.org/pub/firefox/releases/${FF}/linux-x86_64/en-US/firefox-${FF}.tar.xz"
+          tar -xf /tmp/ff.tar.xz -C /tmp
+          /tmp/firefox/firefox --version || true
+          GV=v0.36.0
+          curl -fsSL -o /tmp/gd.tgz "https://github.com/mozilla/geckodriver/releases/download/${GV}/geckodriver-${GV}-linux64.tar.gz"
+          tar -xzf /tmp/gd.tgz -C /tmp
+          chmod +x /tmp/geckodriver
+          echo "FIREFOX=/tmp/firefox/firefox" >> "$GITHUB_ENV"
+          echo "GECKODRIVER=/tmp/geckodriver" >> "$GITHUB_ENV"
+      - name: Start a null audio sink
+        run: |
+          set -u
+          pulseaudio --daemonize=yes --exit-idle-time=-1 || true
+          sleep 2
+          pactl load-module module-null-sink sink_name=rasink || true
+          pactl set-default-sink rasink || true
+      - name: Build the package from the branch, exactly as it ships
+        run: |
+          set -eux
+          sha256sum piper/shim.js piper/worker.js
+          sh scripts/build.sh
+          ls -l dist/*.zip
+          sha256sum dist/*.zip
+          rm -rf /tmp/real && mkdir -p /tmp/real
+          unzip -q dist/*.zip -d /tmp/real
+          sha256sum /tmp/real/piper/shim.js /tmp/real/piper/worker.js
+          RAW=https://raw.githubusercontent.com/Celestial-Arcane/Read-Aloud/gap-bench/test/bench
+          curl -fsSL -o /tmp/probe.js "$RAW/probe.js"
+          curl -fsSL -o /tmp/harness.js "$RAW/gap-bench.js"
+          curl -fsSL -o /tmp/fixture.txt "$RAW/fixture.txt"
+          echo "41d148308b419ae011a75c351bf0e8e5f0c6b34b514f5cf34b7c2ce33332452a  /tmp/probe.js" | sha256sum -c -
+          echo "7c21ae75fa58c01ae83e7c56f9798b7cfe712103c77a5a9c7de8727acac11b12  /tmp/harness.js" | sha256sum -c -
+          echo "ceb1206eb455995882a57bdc8b2a8082dbd283edafcadeb1e78f7b8473ea371d  /tmp/fixture.txt" | sha256sum -c -
+          cp /tmp/probe.js /tmp/real/piper/test-probe.js
+          python3 - <<'PROBE'
+          p = "/tmp/real/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("probe injected, test harness only")
+          PROBE
+          cp /tmp/fixture.txt /tmp/fx-base.txt
+      - name: Second arm, v1.0.51 from the release
+        if: matrix.arm == 'v51'
+        run: |
+          set -eux
+          rm -rf /tmp/v51 && mkdir -p /tmp/v51
+          curl -fsSL -o /tmp/v1051.zip "https://github.com/Celestial-Arcane/Read-Aloud/releases/download/v1.0.51/readaloud-extension-v1.0.51.zip"
+          echo "4588affa9769b4a14c29878e6d5be9a4b315786ab6cdb883b3a9929dd57ad717  /tmp/v1051.zip" | sha256sum -c -
+          unzip -q /tmp/v1051.zip -d /tmp/v51
+          sha256sum /tmp/v51/piper/shim.js
+          python3 - <<'PROBE'
+          import shutil
+          p = "/tmp/v51/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>' + chr(10)
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          shutil.copy("/tmp/probe.js", "/tmp/v51/piper/test-probe.js")
+          print("probe injected v51")
+          PROBE
+      - name: Patch the bench harness in this run only
+        run: |
+          set -eu
+          mkdir -p test/bench && cp /tmp/harness.js test/bench/gap-bench.js
+          cat > /tmp/patch-inflight.py <<'P2'
+          p = "test/bench/gap-bench.js"
+          s = open(p, encoding="utf-8").read()
+          EXTRA = '''
+              } else if (MODE === "inflight") {
+                const delay = Number(process.env.DELAY || 2500);
+                await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+                out.delay_ms = delay;
+                if (delay < 0) {
+                  for (let k = 0; k < 160; k++) { await sleep(250); if (/is loaded/i.test(String(await note()))) break; }
+                  out.waited_for_loaded = true;
+                } else {
+                  await sleep(delay);
+                }
+                out.loaded_at_click = /is loaded/i.test(String(await note()));
+                out.wk_before_click = await wk();
+                const t0 = Number(await execute("return Math.round(performance.now())"));
+                await click("#play-toggle");
+                let first = null;
+                for (let k = 0; k < 480; k++) { await sleep(250); if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; } }
+                out.first_audio_ms = first != null ? first - t0 : null;
+                out.wk_after_click = await wk();
+                out.errors = await execute("return JSON.stringify(window.__errs||[])");
+                out.rejections = await execute("return JSON.stringify(window.__rej||[])");
+              } else if (MODE === "idleload") {
+                out.wk_at_load = await wk();
+                out.rss_load = rssSample();
+                await sleep(60000);
+                out.wk_60s = await wk();
+                out.rss_60s = rssSample();
+                out.progress = await prog(); out.note = String(await note()).slice(0, 100);
+              } else if (MODE === "e2e") {
+                await sleep(600);
+                await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+                out.rss_load = rssSample();
+                const t0 = Number(await execute("return Math.round(performance.now())"));
+                await click("#play-toggle");
+                let first = null, peak = out.rss_load;
+                for (let k = 0; k < 240; k++) {
+                  await sleep(250);
+                  if (k % 8 === 0) { const smp = rssSample(); if ((smp.total_mb || 0) > (peak.total_mb || 0)) peak = smp; }
+                  if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; }
+                }
+                out.first_audio_ms = first != null ? first - t0 : null;
+                let done = false;
+                for (let k = 0; k < 720; k++) {
+                  await sleep(500);
+                  if (k % 4 === 0) { const smp = rssSample(); if ((smp.total_mb || 0) > (peak.total_mb || 0)) peak = smp; }
+                  const lp = await prog();
+                  if (/idle/i.test(lp) || /finished/i.test(lp)) { done = true; break; }
+                }
+                out.rss_peak = peak;
+                out.finished = done;
+                out.final_progress = await prog();
+                await sleep(4000);
+                out.rss_settled = rssSample();
+                out.wk_settled = await wk();
+                const evs = JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p)}}))"));
+                out.starts = evs.filter(function (e) { return e.ev === "start"; }).length;
+                out.ends = evs.filter(function (e) { return e.ev === "end"; }).length;
+                let sil = 0, longest = 0; const gaps = [];
+                for (let i = 0; i < evs.length; i++) {
+                  if (evs[i].ev !== "end") continue;
+                  for (let j = i + 1; j < evs.length; j++) {
+                    if (evs[j].ev === "start") { const g = evs[j].p - evs[i].p; gaps.push(g); sil += g; if (g > longest) longest = g; break; }
+                  }
+                }
+                out.silence_total_ms = Math.round(sil);
+                out.longest_pause_ms = Math.round(longest);
+                out.gaps_ms = gaps;
+                out.errors = await execute("return JSON.stringify(window.__errs||[])");
+              } else if (MODE === "stall2") {
+                await sleep(400);
+                await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; window.__stallDropped=0; window.__stallOn=true; return 1");
+                await execute("(function(){ var W=window.Worker; function W2(u,o){ var w=new W(u,o); if ((w.__probeId||0) >= 2) { var op=w.postMessage.bind(w); w.postMessage=function(m){ if (window.__stallOn) { window.__stallOn=false; window.__stallDropped=(window.__stallDropped||0)+1; return; } return op(m); }; } return w; } W2.prototype=W.prototype; window.Worker=W2; return 1; })()");
+                const stN = () => evCount("start");
+                const alv = async () => { const w = JSON.parse((await wk()) || "{}"); return { created: w.created, killed: w.killed, alive: (w.created || 0) - (w.killed || 0) }; };
+                const t0 = Date.now();
+                await click("#play-toggle");
+                out.marks = []; out.first_fail = null;
+                let sAtFail = -1;
+                for (let k = 0; k < 140; k++) {
+                  await sleep(1000);
+                  const st = await prog(); const nt = await note();
+                  const sN = await stN(); const d = await execute("return window.__stallDropped||0"); const w = await alv();
+                  out.marks.push({ s: Math.round((Date.now() - t0) / 1000), starts: sN, dropped: d, alive: w.alive, prog: st });
+                  if (!out.first_fail && /Piper stopped|stopped responding/i.test(st + " " + nt)) { out.first_fail = { s: Math.round((Date.now() - t0) / 1000), text: String(st + " | " + nt).slice(0, 180), starts_at: sN }; sAtFail = sN; }
+                  if (out.first_fail && sN > sAtFail + 1) break;
+                }
+                out.stall_dropped = await execute("return window.__stallDropped||0");
+                out.starts_end = await stN();
+                out.wk_end = await alv();
+                out.progress_end = await prog();
+                out.note_end = String(await note()).slice(0, 120);
+                out.errors = await execute("return JSON.stringify(window.__errs||[])");
+
+              } else if (MODE === "parts") {
+                await sleep(600);
+                await execute("window.__ev=[]; window.__errs=[]; window.__wkmsg=[]; return 1");
+                await click("#play-toggle");
+                for (let k = 0; k < 240; k++) { await sleep(250); if ((await evCount("start")) >= 1) break; }
+                let done = false;
+                for (let k = 0; k < 900; k++) { await sleep(500); const lp = await prog(); if (/idle/i.test(lp) || /finished/i.test(lp)) { done = true; break; } }
+                out.finished = done;
+                out.final_progress = await prog();
+                out.wkmsg = JSON.parse(await execute("return JSON.stringify(window.__wkmsg||[])"));
+                out.events = JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p)}}))"));
+                out.starts = out.events.filter(function (e) { return e.ev === "start"; }).length;
+                out.ends = out.events.filter(function (e) { return e.ev === "end"; }).length;
+                out.errors = await execute("return JSON.stringify(window.__errs||[])");
+          '''
+          i = s.index('    } else if (MODE === "sweep") {')
+          s = s[:i] + EXTRA + s[i:]
+          open(p, "w", encoding="utf-8").write(s)
+          print("patched")
+
+          P2
+          python3 /tmp/patch-inflight.py
+          node --check test/bench/gap-bench.js
+      - name: Silence series and per-part data, both arms
+        run: |
+          set -u
+          if [ "${{ matrix.arm }}" = "v51" ]; then DIR=/tmp/v51; else DIR=/tmp/real; fi
+          echo "arm ${{ matrix.arm }} dir $DIR"
+          sha256sum $DIR/piper/shim.js
+          echo "=== parts"
+          DOC=/tmp/fx-base.txt timeout 600 node test/bench/gap-bench.js $DIR parts "CAP-${{ matrix.arm }}-parts" || echo "RUN FAILED parts"
+          echo "=== e2e"
+          DOC=/tmp/fx-base.txt timeout 600 node test/bench/gap-bench.js $DIR e2e "CAP-${{ matrix.arm }}-e2e" || echo "RUN FAILED e2e"
+      - name: Summarise
+        run: |
+          set -u
+          python3 - <<'PY'
+          import glob, json
+          for f in sorted(glob.glob("/tmp/lc-CAP-*.json")):
+              d = json.load(open(f))
+              tag = d.get("tag")
+              print("== %s finished=%s starts=%s ends=%s errors=%s" % (tag, d.get("finished"), d.get("starts"), d.get("ends"), d.get("errors")))
+              if "e2e" in str(tag):
+                  print("   silence_total=%s longest=%s gaps=%s" % (d.get("silence_total_ms"), d.get("longest_pause_ms"), json.dumps(d.get("gaps_ms"))))
+              else:
+                  print("   parts=" + json.dumps(d.get("wkmsg"))[:8000])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cap-${{ matrix.arm }}
+          path: /tmp/lc-IF-*.json
+          if-no-files-found: warn
