@@ -9,7 +9,9 @@ const vm = require("vm");
 
 function cut(file, name) {
   const src = fs.readFileSync(path.join(__dirname, "..", file), "utf8").replace(/\r\n/g, "\n");
-  const start = src.indexOf("function " + name + "(");
+  let start = src.indexOf("function " + name + "(");
+  if (start < 0) start = src.indexOf("var " + name + " = function (");
+  if (start < 0) start = src.indexOf("var " + name + " = function(");
   assert.ok(start >= 0, name + " not found in " + file);
   let i = src.indexOf("{", start), depth = 0;
   for (; i < src.length; i++) {
@@ -46,20 +48,25 @@ function poolCtx(extra) {
   const handleWMsg = function onMsg() {}, handleWErr = function onErr() {};
   const P = { workerError: null };
   const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, handleWMsg, handleWErr, pool: [], poolRR: 0, worker: null, POOL_MAX: 2,
+    wcb: {}, msgAt: {}, UI: { fail() {} }, console: { log() {} },
     navigator: { hardwareConcurrency: 1 }, SharedArrayBuffer: undefined, browser: undefined }, extra || {});
-  const ctx = load("piper/shim.js", ["poolSize", "makeWorker", "getWorker", "killPool"], g);
+  const ctx = load("piper/shim.js", ["poolSize", "makeWorker", "getWorker", "killPool", "handleWErr"], g);
   return { ctx, made, P, handleWMsg, handleWErr };
 }
 
-test("shim: constructing a worker clears a recorded crash and wires the handlers to the shipped file", () => {
-  const { ctx, made, P, handleWMsg, handleWErr } = poolCtx();
+test("shim: constructing a worker clears a recorded crash, wires the handlers and owns its errors", () => {
+  const { ctx, made, P } = poolCtx();
   P.workerError = "out of memory";
   const w = ctx.makeWorker();
   assert.equal(P.workerError, null);
   assert.equal(made.length, 1);
   assert.equal(w.url, "root/worker.js");
-  assert.equal(w.onmessage, handleWMsg);
-  assert.equal(w.onerror, handleWErr);
+  assert.equal(typeof w.onmessage, "function");
+  assert.equal(typeof w.onerror, "function");
+  // the error handler belongs to this worker: it records the crash and takes the dead worker out
+  w.onerror({ message: "boom" });
+  assert.match(String(P.workerError), /boom/);
+  assert.equal(w.terminated, true);
 });
 
 test("shim: handing out an existing worker does not clear a recorded crash; only a new worker does", () => {
@@ -102,13 +109,68 @@ test("shim: a Chromium-like namespace is not Firefox, even with shared memory ab
   assert.equal(size(4, undefined, { runtime: { getBrowserInfo() {} } }), 2);
 });
 
-test("shim: with a pool of two, the second worker is built once and requests then alternate; killPool terminates every worker", () => {
+// A sandbox for the synthesis path itself: fake workers, fake time, so the stall watchdog can be
+// driven deterministically instead of waiting half a minute.
+function predictCtx(extra) {
+  const made = [];
+  class FakeWorker { constructor(url) { this.url = url; this.terminated = false; this.__jobs = []; this.posted = []; made.push(this); } terminate() { this.terminated = true; } postMessage(m) { this.posted.push(m); } }
+  let now = 1000; const timers = [];
+  const P = { workerError: null, pf: {} };
+  const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, pool: [], poolRR: 0, worker: null, POOL_MAX: 2, wcb: {}, msgAt: {}, wid: 0,
+    lastMsg: 0, allow: {}, UI: { ready() {}, progress() {}, phase() {}, fail() {} }, console: { log() {} },
+    setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => {},
+    Date: { now: () => now },
+    navigator: { hardwareConcurrency: 4 }, SharedArrayBuffer: undefined, browser: { runtime: { getBrowserInfo() {} } } }, extra || {});
+  const ctx = load("piper/shim.js", ["poolSize", "makeWorker", "getWorker", "killPool", "wpredict", "handleWMsg", "handleWErr"], g);
+  return { ctx, made, P, timers, tick: (ms) => { now += ms; timers.forEach((f) => f()); } };
+}
+
+test("shim: the stall watchdog is per job, so a silent worker still trips while the other keeps talking", async () => {
+  const { ctx, made, tick } = predictCtx();
+  const c1 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
+  const c2 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
+  assert.equal(made.length, 2, "two workers, one job each");
+  tick(15000);
+  ctx.handleWMsg({ data: { id: 2, prog: "still working" } });
+  tick(16000);
+  assert.match(await c1, /stopped responding/, "the silent worker's job trips its own watchdog");
+  let settled2 = "pending";
+  c2.then((v) => { settled2 = v; });
+  await Promise.resolve();
+  assert.equal(settled2, "pending", "the job whose worker is talking is not cancelled by the other one's silence");
+});
+
+test("shim: a dead worker rejects only its own job and leaves the pool", async () => {
+  const { ctx, made } = predictCtx();
+  const c1 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
+  const c2 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
+  const [a, b] = made;
+  a.onerror({ message: "boom" });
+  assert.match(await c1, /worker error: boom/);
+  assert.equal(a.terminated, true);
+  let settled2 = "pending";
+  c2.then((v) => { settled2 = v; });
+  await Promise.resolve();
+  assert.equal(settled2, "pending", "the other worker's job is untouched");
+  assert.equal(ctx.pool.indexOf(a), -1, "the dead worker is out of the pool");
+  assert.ok(ctx.pool.indexOf(b) >= 0, "the live worker stays");
+});
+
+test("shim: a pool of two hands work to an idle worker and never posts a second job onto a busy one", () => {
   const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: { getBrowserInfo() {} } } });
-  const a = ctx.getWorker(), b = ctx.getWorker(), c = ctx.getWorker(), d = ctx.getWorker();
+  const a = ctx.getWorker(), b = ctx.getWorker();
   assert.equal(made.length, 2);
   assert.notEqual(a, b);
-  assert.equal(c, a);
-  assert.equal(d, b);
+  // both idle: the pool keeps using the same worker instead of alternating for its own sake
+  assert.equal(ctx.getWorker(), a);
+  // one busy: the other one takes the job, which is the whole point of the pool
+  a.__jobs.push(99);
+  assert.equal(ctx.getWorker(), b);
+  a.__jobs.length = 0;
+  b.__jobs.push(98);
+  assert.equal(ctx.getWorker(), a);
+  // every worker busy: it still hands out a member of the pool rather than building a third
+  assert.equal([a, b].includes(ctx.getWorker()), true);
   ctx.killPool();
   assert.ok(made.every((w) => w.terminated));
   assert.equal(ctx.getWorker().terminated, false);
