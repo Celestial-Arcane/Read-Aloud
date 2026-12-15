@@ -109,7 +109,6 @@ jobs:
                 } else {
                   await sleep(delay);
                 }
-                out.note_before_click = String(await note()).slice(0, 80);
                 out.loaded_at_click = /is loaded/i.test(String(await note()));
                 out.wk_before_click = await wk();
                 const t0 = Number(await execute("return Math.round(performance.now())"));
@@ -118,43 +117,41 @@ jobs:
                 for (let k = 0; k < 480; k++) { await sleep(250); if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; } }
                 out.first_audio_ms = first != null ? first - t0 : null;
                 out.wk_after_click = await wk();
-                for (let k = 0; k < 240; k++) { await sleep(250); if ((await evCount("start")) >= 4) break; }
-                await sleep(1500);
-                const evs = JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p)}}))"));
-                out.starts = evs.filter(function (e) { return e.ev === "start"; }).length;
-                out.ends = evs.filter(function (e) { return e.ev === "end"; }).length;
-                let sil = 0, longest = 0; const gaps = [];
-                for (let i = 0; i < evs.length; i++) {
-                  if (evs[i].ev !== "end") continue;
-                  for (let j = i + 1; j < evs.length; j++) {
-                    if (evs[j].ev === "start") { const g = evs[j].p - evs[i].p; gaps.push(g); sil += g; if (g > longest) longest = g; break; }
-                  }
-                }
-                out.silence_total_ms = Math.round(sil);
-                out.longest_pause_ms = Math.round(longest);
-                out.steady_silence_ms = Math.round(gaps.slice(1).reduce(function (a, b) { return a + b; }, 0));
-                out.gaps_ms = gaps;
-                out.progress_after = await prog();
                 out.errors = await execute("return JSON.stringify(window.__errs||[])");
                 out.rejections = await execute("return JSON.stringify(window.__rej||[])");
-
+              } else if (MODE === "idleload") {
+                out.wk_at_load = await wk();
+                out.rss_load = rssSample();
+                await sleep(60000);
+                out.wk_60s = await wk();
+                out.rss_60s = rssSample();
+                out.progress = await prog(); out.note = String(await note()).slice(0, 100);
               } else if (MODE === "e2e") {
                 await sleep(600);
                 await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+                out.rss_load = rssSample();
                 const t0 = Number(await execute("return Math.round(performance.now())"));
                 await click("#play-toggle");
-                let first = null;
-                for (let k = 0; k < 240; k++) { await sleep(250); if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; } }
+                let first = null, peak = out.rss_load;
+                for (let k = 0; k < 240; k++) {
+                  await sleep(250);
+                  if (k % 8 === 0) { const smp = rssSample(); if ((smp.total_mb || 0) > (peak.total_mb || 0)) peak = smp; }
+                  if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; }
+                }
                 out.first_audio_ms = first != null ? first - t0 : null;
-                let done = false, lastProg = "";
+                let done = false;
                 for (let k = 0; k < 720; k++) {
                   await sleep(500);
-                  lastProg = await prog();
-                  if (/idle/i.test(lastProg) || /finished/i.test(lastProg)) { done = true; break; }
+                  if (k % 4 === 0) { const smp = rssSample(); if ((smp.total_mb || 0) > (peak.total_mb || 0)) peak = smp; }
+                  const lp = await prog();
+                  if (/idle/i.test(lp) || /finished/i.test(lp)) { done = true; break; }
                 }
+                out.rss_peak = peak;
                 out.finished = done;
                 out.final_progress = await prog();
-                out.wall_ms = Date.now() - t0;
+                await sleep(4000);
+                out.rss_settled = rssSample();
+                out.wk_settled = await wk();
                 const evs = JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p)}}))"));
                 out.starts = evs.filter(function (e) { return e.ev === "start"; }).length;
                 out.ends = evs.filter(function (e) { return e.ev === "end"; }).length;
@@ -176,17 +173,16 @@ jobs:
                 const stN = () => evCount("start");
                 const alv = async () => { const w = JSON.parse((await wk()) || "{}"); return { created: w.created, killed: w.killed, alive: (w.created || 0) - (w.killed || 0) }; };
                 const t0 = Date.now();
-                out.click_t = Math.round(await execute("return Math.round(performance.now())"));
                 await click("#play-toggle");
                 out.marks = []; out.first_fail = null;
                 let sAtFail = -1;
-                for (let k = 0; k < 110; k++) {
+                for (let k = 0; k < 140; k++) {
                   await sleep(1000);
                   const st = await prog(); const nt = await note();
                   const sN = await stN(); const d = await execute("return window.__stallDropped||0"); const w = await alv();
-                  out.marks.push({ s: Math.round((Date.now() - t0) / 1000), starts: sN, dropped: d, alive: w.alive, prog: st, note: String(nt).slice(0, 90) });
+                  out.marks.push({ s: Math.round((Date.now() - t0) / 1000), starts: sN, dropped: d, alive: w.alive, prog: st });
                   if (!out.first_fail && /Piper stopped|stopped responding/i.test(st + " " + nt)) { out.first_fail = { s: Math.round((Date.now() - t0) / 1000), text: String(st + " | " + nt).slice(0, 180), starts_at: sN }; sAtFail = sN; }
-                  if (out.first_fail && sN > sAtFail + 2) break;
+                  if (out.first_fail && sN > sAtFail + 1) break;
                 }
                 out.stall_dropped = await execute("return window.__stallDropped||0");
                 out.starts_end = await stN();
@@ -194,7 +190,6 @@ jobs:
                 out.progress_end = await prog();
                 out.note_end = String(await note()).slice(0, 120);
                 out.errors = await execute("return JSON.stringify(window.__errs||[])");
-                out.rss_end = rssSample();
           '''
           i = s.index('    } else if (MODE === "sweep") {')
           s = s[:i] + EXTRA + s[i:]
