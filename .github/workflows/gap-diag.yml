@@ -11,6 +11,30 @@ permissions:
   contents: read
 
 jobs:
+  zip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Build quietly
+        run: |
+          set -eu
+          sudo apt-get update -qq && sudo apt-get install -y -qq zip unzip >/dev/null
+          sh scripts/build.sh > /dev/null
+          ls -l dist/
+      - name: Hash and keep the package
+        run: |
+          set -eu
+          sha256sum dist/readaloud-extension-v1.0.51.zip
+          sha256sum piper/shim.js piper/worker.js third-party/SOURCE/piper-bundle-build/v2/went.js manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-zip
+          path: dist/readaloud-extension-v1.0.51.zip
+          if-no-files-found: error
+
   unit:
     runs-on: ubuntu-latest
     timeout-minutes: 20
