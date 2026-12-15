@@ -35,7 +35,84 @@ test("crash note: names the crash reason and offers no download", () => {
 test("shim: notStored shows the crash note only while a worker crash is recorded, and a new worker clears it", () => {
   const src = fs.readFileSync(path.join(__dirname, "..", "piper/shim.js"), "utf8");
   assert.match(src, /if \(P\.workerError\) \{ show\(crashNoteText\(v, P\.workerError\), \{ cx: true \}\); return; \}/);
-  assert.match(src, /if \(!worker\) \{ P\.workerError = null; worker = new Worker/);
+});
+
+// The second half of the test above used to match the single-worker source text. What it protects is behaviour:
+// a worker crash stays recorded until a NEW worker is constructed, and constructing one clears it. The worker
+// is now built by makeWorker() and handed out by getWorker(), so the behaviour is exercised on those instead.
+function poolCtx(extra) {
+  const made = [];
+  class FakeWorker { constructor(url) { this.url = url; this.terminated = false; made.push(this); } terminate() { this.terminated = true; } }
+  const handleWMsg = function onMsg() {}, handleWErr = function onErr() {};
+  const P = { workerError: null };
+  const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, handleWMsg, handleWErr, pool: [], poolRR: 0, worker: null, POOL_MAX: 2,
+    navigator: { hardwareConcurrency: 1 }, SharedArrayBuffer: undefined, browser: undefined }, extra || {});
+  const ctx = load("piper/shim.js", ["poolSize", "makeWorker", "getWorker", "killPool"], g);
+  return { ctx, made, P, handleWMsg, handleWErr };
+}
+
+test("shim: constructing a worker clears a recorded crash and wires the handlers to the shipped file", () => {
+  const { ctx, made, P, handleWMsg, handleWErr } = poolCtx();
+  P.workerError = "out of memory";
+  const w = ctx.makeWorker();
+  assert.equal(P.workerError, null);
+  assert.equal(made.length, 1);
+  assert.equal(w.url, "root/worker.js");
+  assert.equal(w.onmessage, handleWMsg);
+  assert.equal(w.onerror, handleWErr);
+});
+
+test("shim: handing out an existing worker does not clear a recorded crash; only a new worker does", () => {
+  const { ctx, made, P } = poolCtx();
+  const first = ctx.getWorker();
+  assert.equal(made.length, 1);
+  P.workerError = "out of memory";
+  const again = ctx.getWorker();
+  assert.equal(again, first);
+  assert.equal(made.length, 1);
+  assert.equal(P.workerError, "out of memory");
+  ctx.killPool();
+  ctx.getWorker();
+  assert.equal(made.length, 2);
+  assert.equal(P.workerError, null);
+});
+
+test("shim: the pool is two workers only where it was measured, and exactly one everywhere else", () => {
+  const ff = { runtime: { getBrowserInfo() {} } };
+  const size = (hc, sab, br) => poolCtx({ navigator: { hardwareConcurrency: hc }, SharedArrayBuffer: sab, browser: br }).ctx.poolSize();
+  assert.equal(size(4, undefined, ff), 2);
+  assert.equal(size(8, undefined, ff), 2);
+  assert.equal(size(3, undefined, ff), 1);
+  assert.equal(size(1, undefined, ff), 1);
+  assert.equal(size(4, function SharedArrayBuffer() {}, ff), 1);
+  assert.equal(size(4, undefined, undefined), 1);
+  assert.equal(size(4, undefined, {}), 1);
+});
+
+// Measured on the real builds: a Chromium extension page exposes a browser object with a runtime
+// property too (typeof browser "object", browser.runtime present), so the namespace alone does not
+// tell Firefox from Chromium. runtime.getBrowserInfo is the Firefox-only API: a function in Firefox
+// 153, absent in Chromium 160. These cases pin that, including the one that matters here, Chromium
+// with shared memory absent, which must still run a single worker.
+test("shim: a Chromium-like namespace is not Firefox, even with shared memory absent", () => {
+  const size = (hc, sab, br) => poolCtx({ navigator: { hardwareConcurrency: hc }, SharedArrayBuffer: sab, browser: br }).ctx.poolSize();
+  assert.equal(size(4, undefined, { runtime: {} }), 1);
+  assert.equal(size(4, undefined, { runtime: { getBrowserInfo: 1 } }), 1);
+  assert.equal(size(4, undefined, { runtime: { getBrowserInfo: "function" } }), 1);
+  assert.equal(size(4, undefined, { runtime: { getBrowserInfo() {} } }), 2);
+});
+
+test("shim: with a pool of two, the second worker is built once and requests then alternate; killPool terminates every worker", () => {
+  const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: { getBrowserInfo() {} } } });
+  const a = ctx.getWorker(), b = ctx.getWorker(), c = ctx.getWorker(), d = ctx.getWorker();
+  assert.equal(made.length, 2);
+  assert.notEqual(a, b);
+  assert.equal(c, a);
+  assert.equal(d, b);
+  ctx.killPool();
+  assert.ok(made.every((w) => w.terminated));
+  assert.equal(ctx.getWorker().terminated, false);
+  assert.equal(made.length, 3);
 });
 
 test("persistFresh: a failed write removes what this call created and rethrows", async () => {
