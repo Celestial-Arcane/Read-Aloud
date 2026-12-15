@@ -300,7 +300,7 @@
     console.log('WERR ' + e.message + ' | ' + e.filename + ':' + e.lineno + ':' + e.colno);
     var ids = (w && w.__jobs) ? w.__jobs.slice() : Object.keys(wcb);
     ids.forEach(function (k) { var cb = wcb[k]; delete wcb[k]; delete msgAt[k]; if (cb) cb.rej(new Error("worker error: " + (e.message || "unknown"))); });
-    if (w) { try { w.terminate(); } catch (x) {} var i = pool.indexOf(w); if (i >= 0) pool.splice(i, 1); if (worker === w) worker = null; if (w.__jobs) w.__jobs.length = 0; }
+    if (w) { try { w.terminate(); } catch (x) {} var i = pool.indexOf(w); if (i >= 0) pool.splice(i, 1); if (worker === w) worker = null; if (w.__jobs) w.__jobs.length = 0; w.__loading = 0; }
     UI.fail("The Piper worker stopped (" + (e.message || "unknown error") + ").");
   };
   function makeWorker() {
@@ -314,11 +314,20 @@
   /* worker.js has no queue of its own, so a second job posted to a worker that is still synthesising
      waits behind the first. Hand the job to an idle worker when there is one, and only fall back to
      round robin when every worker is busy. */
-  function getWorker() {
-    if (pool.length < poolSize()) { var w = makeWorker(); pool.push(w); worker = w; return w; }
-    var idle = null;
-    for (var i = 0; i < pool.length; i++) { if (!(pool[i].__jobs && pool[i].__jobs.length)) { idle = pool[i]; break; } }
-    var next = idle || pool[poolRR++ % pool.length];
+  function getWorker(forLoad) {
+    /* An idle worker first. Then, for a synthesis job, a worker whose only outstanding work is a load:
+       posting the job behind that load on the same worker costs nothing and the sentence runs the moment
+       the model is there, where a fresh worker would have to load its own copy first. */
+    var idle = null, loadingOnly = null;
+    for (var i = 0; i < pool.length; i++) {
+      var w = pool[i], jobs = (w.__jobs && w.__jobs.length) || 0;
+      if (!jobs) { idle = w; break; }
+      if (!forLoad && !loadingOnly && jobs === (w.__loading || 0)) loadingOnly = w;
+    }
+    if (idle) { worker = idle; return idle; }
+    if (loadingOnly) { worker = loadingOnly; return loadingOnly; }
+    if (pool.length < poolSize()) { var w2 = makeWorker(); pool.push(w2); worker = w2; return w2; }
+    var next = pool[poolRR++ % pool.length];
     worker = next; return next;
   }
   function killPool() {
@@ -326,11 +335,12 @@
     pool = []; poolRR = 0; worker = null;
   }
   function wpredict(id, text, loadOnly) {
-    var __w = getWorker();
+    var __w = getWorker(!!loadOnly);
     return new Promise(function (res, rej) {
       var k = ++wid; lastMsg = Date.now(); msgAt[k] = Date.now();
       if (__w.__jobs) __w.__jobs.push(k);
-      var settle = function (fn) { return function (v) { if (__w.__jobs) { var j = __w.__jobs.indexOf(k); if (j >= 0) __w.__jobs.splice(j, 1); } return fn(v); }; };
+      if (loadOnly) __w.__loading = (__w.__loading || 0) + 1;
+      var settle = function (fn) { return function (v) { if (__w.__jobs) { var j = __w.__jobs.indexOf(k); if (j >= 0) __w.__jobs.splice(j, 1); } if (loadOnly) __w.__loading = Math.max(0, (__w.__loading || 0) - 1); delete msgAt[k]; return fn(v); }; };
       wcb[k] = { res: settle(res), rej: settle(rej) };
       var lim = (loadOnly ? 30000 : 30000 + 120 * String(text || "").length);
       /* The watchdog is per job: only this job's own worker traffic refreshes it, so one silent
@@ -340,6 +350,7 @@
         if (Date.now() - (msgAt[k] || 0) > lim) {
           clearInterval(t); var c = wcb[k]; delete wcb[k]; delete msgAt[k];
           if (__w.__jobs) { var j = __w.__jobs.indexOf(k); if (j >= 0) __w.__jobs.splice(j, 1); }
+          if (loadOnly) __w.__loading = Math.max(0, (__w.__loading || 0) - 1);
           c.rej(new Error(loadOnly ? "the download stopped, no data received" : "the voice engine stopped responding"));
         }
       }, 250);
@@ -451,7 +462,7 @@
     prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,
     __dbg: { cacheKeys: function () { return cache.map(function (e) { return e.key; }); }, waiting: function () { return waiting.map(function (j) { return { text: j.text, prefetch: j.prefetch }; }); }, running: function () { return running; }, done: function () { return { parents: Array.from(new Set(Array.from(done.keys()).map(parentKey))).length, keys: Array.from(done.keys()), bytes: doneBytes, maxEntries: DONE_MAX, maxBytes: DONE_BYTES }; }, P: P },
     /* A packaged voice (bundled build) counts as stored: the first-use recommendation auto-selects it instead of offering a download that no longer exists. */ piperStored: function (v) { return v && v.piperId ? (isPackaged(v.piperId) ? Promise.resolve(true) : UI.stored(v.piperId)) : Promise.resolve(false); },
-    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; var live = running > 0 || Object.keys(wcb).length > 0; killPending(); abortRunning(); if (live) killPool(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") quiet(ctx.resume()); ev("cancel"); },
+    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; var live = running > 0 || inflight.length > 0; killPending(); abortRunning(); if (live) killPool(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") quiet(ctx.resume()); ev("cancel"); },
     /* Live rate for the current Piper sentence: only the playback speed of the source changes (the audio and the cache are rate-independent). Returns false when there is no current Piper utterance or playback is paused, so the engine falls back to its existing restart. */
     setLiveRate: function (rate) { if (!cur || paused || !cur.u || !cur.u.voice || !cur.u.voice.piperId) return false; var r = Number(rate); if (!(r > 0)) return false; cur.u.rate = r; if (cur.src) { try { cur.src.playbackRate.value = r; } catch (e) { return false; } } P.pf.liveRate = (P.pf.liveRate || 0) + 1; return true; },
     pause: function () { native.pause(); if (cur) { paused = true; if (ctx) quiet(ctx.suspend()); ev("pause"); } },
