@@ -139,3 +139,5 @@ jobs:
           name: linefix
           path: /tmp/lc-LF-*.json
           if-no-files-found: warn
+
+# run marker: tests the release-1.0.52 tip after the changelog commit
