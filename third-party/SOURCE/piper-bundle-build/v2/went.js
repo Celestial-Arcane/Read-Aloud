@@ -67,7 +67,7 @@ function loadVoice(id) {
     return ensureFile(dir, jfile, HF + v.path + ".onnx.json", v.jsonSize, id).then(function (jb) {
       var cfg = JSON.parse(new TextDecoder().decode(jb));
       return ensureFile(dir, file, HF + v.path + ".onnx", v.size, id).then(function (mb) {
-        ort.env.wasm.wasmPaths = base; ort.env.wasm.numThreads = 1; ort.env.wasm.proxy = false;
+        /* Firefox gives an extension page no cross-origin isolation, so there is no SharedArrayBuffer and the engine runs one thread there whatever this asks for; Chromium does give an extension page cross-origin isolation and SharedArrayBuffer (measured on the reader page: crossOriginIsolated true, typeof SharedArrayBuffer "function"), so it asks for up to four threads there, capped by cores. The test is SharedArrayBuffer because that is what the thread count gates on. The same rule is set in piper/worker.js. */ ort.env.wasm.wasmPaths = base; ort.env.wasm.numThreads = typeof SharedArrayBuffer === "undefined" ? 1 : Math.min(4, (navigator.hardwareConcurrency || 2)); ort.env.wasm.proxy = false;
         return ort.InferenceSession.create(mb, { executionProviders: ["wasm"] }).catch(function (e) {
           // A stored file that cannot be loaded is removed so the next try downloads it again.
           return removeStored(dir, file).then(function () { throw e; });
