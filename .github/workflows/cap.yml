@@ -57,7 +57,7 @@ jobs:
           curl -fsSL -o /tmp/probe.js "$RAW/probe.js"
           curl -fsSL -o /tmp/harness.js "$RAW/gap-bench.js"
           curl -fsSL -o /tmp/fixture.txt "$RAW/fixture.txt"
-          echo "41d148308b419ae011a75c351bf0e8e5f0c6b34b514f5cf34b7c2ce33332452a  /tmp/probe.js" | sha256sum -c -
+          echo "a1fb346ce3a44001270c9f9215acc1511c902b1cb773d8169c08b05adf8407fa  /tmp/probe.js" | sha256sum -c -
           echo "7c21ae75fa58c01ae83e7c56f9798b7cfe712103c77a5a9c7de8727acac11b12  /tmp/harness.js" | sha256sum -c -
           echo "ceb1206eb455995882a57bdc8b2a8082dbd283edafcadeb1e78f7b8473ea371d  /tmp/fixture.txt" | sha256sum -c -
           cp /tmp/probe.js /tmp/real/piper/test-probe.js
