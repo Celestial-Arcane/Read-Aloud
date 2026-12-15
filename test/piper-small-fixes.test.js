@@ -156,21 +156,26 @@ test("shim: a dead worker rejects only its own job and leaves the pool", async (
   assert.ok(ctx.pool.indexOf(b) >= 0, "the live worker stays");
 });
 
-test("shim: a pool of two hands work to an idle worker and never posts a second job onto a busy one", () => {
+test("shim: the pool reuses an idle worker, grows only when it must, and posts a job behind an in-flight load", () => {
   const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: { getBrowserInfo() {} } } });
-  const a = ctx.getWorker(), b = ctx.getWorker();
-  assert.equal(made.length, 2);
-  assert.notEqual(a, b);
-  // both idle: the pool keeps using the same worker instead of alternating for its own sake
-  assert.equal(ctx.getWorker(), a);
-  // one busy: the other one takes the job, which is the whole point of the pool
+  const a = ctx.getWorker();
+  assert.equal(made.length, 1, "an idle worker is reused rather than duplicated");
+  assert.equal(ctx.getWorker(), a, "both idle: the same worker, no alternation for its own sake");
+  // one synthesising: the pool grows to two, which is the whole point of the pool
   a.__jobs.push(99);
-  assert.equal(ctx.getWorker(), b);
-  a.__jobs.length = 0;
+  const b = ctx.getWorker();
+  assert.equal(made.length, 2, "a busy worker makes the pool grow");
+  assert.notEqual(a, b);
+  // both busy: still a pool member, never a third worker
   b.__jobs.push(98);
-  assert.equal(ctx.getWorker(), a);
-  // every worker busy: it still hands out a member of the pool rather than building a third
-  assert.equal([a, b].includes(ctx.getWorker()), true);
+  assert.equal([a, b].includes(ctx.getWorker()), true, "every worker busy: still a pool member, never a third");
+  // one busy again: the idle worker takes the job
+  a.__jobs.length = 0;
+  assert.equal(ctx.getWorker(), a, "the idle worker takes the job");
+  // a load is not a reason to build another worker: the job waits behind the load on that same worker
+  a.__jobs.push(1); a.__loading = 1;
+  assert.equal(ctx.getWorker(), a, "a worker busy only with a load takes the job behind its load");
+  a.__loading = 0; a.__jobs.length = 0; b.__jobs.length = 0;
   ctx.killPool();
   assert.ok(made.every((w) => w.terminated));
   assert.equal(ctx.getWorker().terminated, false);
