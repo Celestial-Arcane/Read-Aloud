@@ -33,7 +33,7 @@
      try {
        w.addEventListener("message", function (e) {
          var d = e && e.data;
-         window.__wkmsg.push({ p: T(), dir: "in", id: id, k: key(d), s: sz(d) });
+         window.__wkmsg.push({ p: T(), dir: "in", wid: id, jid: (d && d.id), ms: (d && typeof d.ms === "number") ? d.ms : null, ab: (d && d.ab && d.ab.byteLength) ? d.ab.byteLength : 0, k: key(d), s: sz(d) });
        });
      } catch (x) {}
      var t = w.terminate.bind(w);
@@ -43,7 +43,7 @@
    Wrapped.prototype = W.prototype;
    var op = W.prototype.postMessage;
    W.prototype.postMessage = function (m) {
-     try { window.__wkmsg.push({ p: T(), dir: "out", id: this.__probeId || 0, k: key(m), s: sz(m) }); } catch (x) {}
+     try { window.__wkmsg.push({ p: T(), dir: "out", wid: this.__probeId || 0, jid: (m && m.id), len: (m && typeof m.text === "string") ? m.text.length : -1, type: (m && m.type) || null, k: key(m), s: sz(m) }); } catch (x) {}
      return op.apply(this, arguments);
    };
    window.Worker = Wrapped;
