@@ -1,6 +1,7 @@
 name: gap-diag
 
-# Test-only diagnostics on the bench branch. Reads the staged candidate from Celestial-Arcane-patch-1; changes nothing there.
+# Bench-only checks. Everything is built from Celestial-Arcane-patch-1 and the
+# package under test is the zip that branch's own build script produces.
 on:
   push:
     branches: [gap-bench]
@@ -13,256 +14,59 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        ref: [Celestial-Arcane-patch-1, main]
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.ref }}
+          ref: Celestial-Arcane-patch-1
       - name: Identify the tree
         run: |
           set -u
           git rev-parse HEAD
-          node --version
-          sha256sum piper/shim.js piper/worker.js manifest.json
+          sha256sum piper/shim.js piper/worker.js test/piper-small-fixes.test.js
       - name: Install
-        run: npm ci --ignore-scripts 2>&1 | tail -5
+        run: npm ci --ignore-scripts 2>&1 | tail -3
       - name: npm test
         run: |
-          set -u
-          npm test 2>&1 | tail -40; echo "NPM_TEST_EXIT=${PIPESTATUS[0]}"
-      - name: all *.test.js
+          set +e
+          npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)' ; true
+      - name: All unit files
         run: |
-          set -u
-          ls test/*.test.js | tr '\n' ' '; echo
-          node --test --test-reporter=tap test/*.test.js > /tmp/unit.tap 2>&1 || true; echo "ALL_UNIT_DONE"
-          grep -E '^# (tests|pass|fail|cancelled|skipped)' /tmp/unit.tap || true
-          echo "--- failing tests"
-          grep -E '^ *not ok' /tmp/unit.tap | cut -c1-240 || true
+          set +e
+          node --test --test-reporter=tap test/*.test.js > /tmp/unit.tap 2>&1
+          echo "EXIT=$?"
+          grep -E '^# (tests|pass|fail|cancelled|skipped)' /tmp/unit.tap
+          echo "--- failing"
+          grep -E '^ *not ok' /tmp/unit.tap | cut -c1-200
+          true
 
-  replacement-test:
+  branch-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
-      - name: Candidate identity
+      - name: The branch's own regression tests
         run: |
-          set -u
-          git rev-parse HEAD
-          sha256sum piper/shim.js piper/worker.js
-      - name: Baseline, the current test file against the candidate
-        run: |
-          set -u
-          node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/base.tap 2>&1 || true
-          grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/base.tap | cut -c1-200
-      - name: Write the replacement test, run it against the candidate gate
-        run: |
-          set -u
-          cp test/piper-small-fixes.test.js /tmp/piper-small-fixes.old.js
-          cat > test/piper-small-fixes.test.js <<'REPLACEMENT_EOF'
-          "use strict";
-          // Unit tests for three small Piper failure-path fixes. The functions live inside browser/worker scripts that
-          // cannot be required, so each is cut out of its source by name (brace matching) and run in a vm sandbox.
-          const test = require("node:test");
-          const assert = require("node:assert/strict");
-          const fs = require("fs");
-          const path = require("path");
-          const vm = require("vm");
-
-          function cut(file, name) {
-            const src = fs.readFileSync(path.join(__dirname, "..", file), "utf8").replace(/\r\n/g, "\n");
-            const start = src.indexOf("function " + name + "(");
-            assert.ok(start >= 0, name + " not found in " + file);
-            let i = src.indexOf("{", start), depth = 0;
-            for (; i < src.length; i++) {
-              if (src[i] === "{") depth++;
-              else if (src[i] === "}" && --depth === 0) break;
-            }
-            return src.slice(start, i + 1);
-          }
-          function load(file, names, globals) {
-            const ctx = vm.createContext(Object.assign({ Promise, String }, globals || {}));
-            vm.runInContext(names.map((n) => cut(file, n)).join("\n"), ctx);
-            return ctx;
-          }
-
-          test("crash note: names the crash reason and offers no download", () => {
-            const { crashNoteText } = load("piper/shim.js", ["crashNoteText"]);
-            const t = crashNoteText({ name: "Amy" }, "out of memory");
-            assert.match(t, /Amy could not start/);
-            assert.match(t, /Piper worker stopped \(out of memory\)/);
-            assert.doesNotMatch(t, /Press Download now|not downloaded yet/);
-          });
-
-          test("shim: notStored shows the crash note only while a worker crash is recorded, and a new worker clears it", () => {
-            const src = fs.readFileSync(path.join(__dirname, "..", "piper/shim.js"), "utf8");
-            assert.match(src, /if \(P\.workerError\) \{ show\(crashNoteText\(v, P\.workerError\), \{ cx: true \}\); return; \}/);
-          });
-
-          // The second half of the test above used to match the single-worker source text. What it protects is behaviour:
-          // a worker crash stays recorded until a NEW worker is constructed, and constructing one clears it. The worker
-          // is now built by makeWorker() and handed out by getWorker(), so the behaviour is exercised on those instead.
-          function poolCtx(extra) {
-            const made = [];
-            class FakeWorker { constructor(url) { this.url = url; this.terminated = false; made.push(this); } terminate() { this.terminated = true; } }
-            const handleWMsg = function onMsg() {}, handleWErr = function onErr() {};
-            const P = { workerError: null };
-            const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, handleWMsg, handleWErr, pool: [], poolRR: 0, worker: null, POOL_MAX: 2,
-              navigator: { hardwareConcurrency: 1 }, SharedArrayBuffer: undefined, browser: undefined }, extra || {});
-            const ctx = load("piper/shim.js", ["poolSize", "makeWorker", "getWorker", "killPool"], g);
-            return { ctx, made, P, handleWMsg, handleWErr };
-          }
-
-          test("shim: constructing a worker clears a recorded crash and wires the handlers to the shipped file", () => {
-            const { ctx, made, P, handleWMsg, handleWErr } = poolCtx();
-            P.workerError = "out of memory";
-            const w = ctx.makeWorker();
-            assert.equal(P.workerError, null);
-            assert.equal(made.length, 1);
-            assert.equal(w.url, "root/worker.js");
-            assert.equal(w.onmessage, handleWMsg);
-            assert.equal(w.onerror, handleWErr);
-          });
-
-          test("shim: handing out an existing worker does not clear a recorded crash; only a new worker does", () => {
-            const { ctx, made, P } = poolCtx();
-            const first = ctx.getWorker();
-            assert.equal(made.length, 1);
-            P.workerError = "out of memory";
-            const again = ctx.getWorker();
-            assert.equal(again, first);
-            assert.equal(made.length, 1);
-            assert.equal(P.workerError, "out of memory");
-            ctx.killPool();
-            ctx.getWorker();
-            assert.equal(made.length, 2);
-            assert.equal(P.workerError, null);
-          });
-
-          test("shim: the pool is two workers only where it was measured, and exactly one everywhere else", () => {
-            const ff = { runtime: { getBrowserInfo() {} } };
-            const size = (hc, sab, br) => poolCtx({ navigator: { hardwareConcurrency: hc }, SharedArrayBuffer: sab, browser: br }).ctx.poolSize();
-            assert.equal(size(4, undefined, ff), 2);
-            assert.equal(size(8, undefined, ff), 2);
-            assert.equal(size(3, undefined, ff), 1);
-            assert.equal(size(1, undefined, ff), 1);
-            assert.equal(size(4, function SharedArrayBuffer() {}, ff), 1);
-            assert.equal(size(4, undefined, undefined), 1);
-            assert.equal(size(4, undefined, {}), 1);
-          });
-
-          // Measured on the real builds: a Chromium extension page exposes a browser object with a runtime
-          // property too (typeof browser "object", browser.runtime present), so the namespace alone does not
-          // tell Firefox from Chromium. runtime.getBrowserInfo is the Firefox-only API: a function in Firefox
-          // 153, absent in Chromium 160. These cases pin that, including the one that matters here, Chromium
-          // with shared memory absent, which must still run a single worker.
-          test("shim: a Chromium-like namespace is not Firefox, even with shared memory absent", () => {
-            const size = (hc, sab, br) => poolCtx({ navigator: { hardwareConcurrency: hc }, SharedArrayBuffer: sab, browser: br }).ctx.poolSize();
-            assert.equal(size(4, undefined, { runtime: {} }), 1);
-            assert.equal(size(4, undefined, { runtime: { getBrowserInfo: 1 } }), 1);
-            assert.equal(size(4, undefined, { runtime: { getBrowserInfo: "function" } }), 1);
-            assert.equal(size(4, undefined, { runtime: { getBrowserInfo() {} } }), 2);
-          });
-
-          test("shim: with a pool of two, the second worker is built once and requests then alternate; killPool terminates every worker", () => {
-            const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: { getBrowserInfo() {} } } });
-            const a = ctx.getWorker(), b = ctx.getWorker(), c = ctx.getWorker(), d = ctx.getWorker();
-            assert.equal(made.length, 2);
-            assert.notEqual(a, b);
-            assert.equal(c, a);
-            assert.equal(d, b);
-            ctx.killPool();
-            assert.ok(made.every((w) => w.terminated));
-            assert.equal(ctx.getWorker().terminated, false);
-            assert.equal(made.length, 3);
-          });
-
-          test("persistFresh: a failed write removes what this call created and rethrows", async () => {
-            const removed = [], written = [];
-            const writeStored = (d, n) => { written.push(n); return n === "v.onnx" ? Promise.reject(new Error("boom")) : Promise.resolve(); };
-            const removeStored = (d, n) => { removed.push(n); return Promise.resolve(); };
-            const { persistFresh } = load("piper/worker.js", ["persistFresh"], { writeStored, removeStored });
-            await assert.rejects(persistFresh({}, { fresh: true }, { fresh: true }, "v.onnx.json", "v.onnx", 1, 2), /boom/);
-            assert.deepEqual(written, ["v.onnx.json", "v.onnx"]);
-            assert.deepEqual(removed.sort(), ["v.onnx", "v.onnx.json"]);
-          });
-
-          test("persistFresh: success removes nothing; copies that were not fresh are never removed", async () => {
-            const removed = [];
-            const ok = () => Promise.resolve();
-            const removeStored = (d, n) => { removed.push(n); return Promise.resolve(); };
-            let ctx = load("piper/worker.js", ["persistFresh"], { writeStored: ok, removeStored });
-            await ctx.persistFresh({}, { fresh: true }, { fresh: true }, "j", "m", 1, 2);
-            assert.deepEqual(removed, []);
-            ctx = load("piper/worker.js", ["persistFresh"], { writeStored: (d, n) => (n === "m" ? Promise.reject(new Error("x")) : Promise.resolve()), removeStored });
-            await assert.rejects(ctx.persistFresh({}, { fresh: false }, { fresh: true }, "j", "m", 1, 2), /x/);
-            assert.deepEqual(removed, ["m"]);
-          });
-
-          test("errorText and shortErr: a full storage quota is named, other errors unchanged", () => {
-            const { errorText } = load("piper/worker.js", ["errorText"]);
-            const q = Object.assign(new Error("The quota has been exceeded."), { name: "QuotaExceededError" });
-            assert.match(errorText(q), /^storage quota exceeded: /);
-            assert.match(errorText({ name: "QuotaExceededError", message: "" }), /^storage quota exceeded/);
-            assert.equal(errorText(new Error("HTTP 404")), "HTTP 404");
-            const { shortErr } = load("shared/voice-dropdown.js", ["shortErr"]);
-            assert.match(shortErr(errorText(q)), /no storage space left.*quota/);
-            assert.equal(shortErr("HTTP 503"), "the server answered HTTP 503");
-            assert.equal(shortErr("something odd"), "the download stopped");
-            assert.equal(shortErr("the downloaded file does not match the expected checksum"), "the file did not match its checksum");
-          });
-
-          test("after: no 'Press Play' when the failure came mid-speech (reading carries on); kept otherwise", () => {
-            const ctx = load("piper/shim.js", ["after", "sysName"], { sel: { options: [{ textContent: "Google Deutsch (de-DE, local)" }], selectedIndex: 0 } });
-            assert.equal(ctx.after("restored", true), "Switched back to Google Deutsch.");
-            assert.equal(ctx.after("restored", false), "Switched back to Google Deutsch. Press Play to continue.");
-            assert.equal(ctx.after("restored"), "Switched back to Google Deutsch. Press Play to continue.");
-            assert.equal(ctx.after("none", true), "Pick a voice to continue.");
-            const src = fs.readFileSync(path.join(__dirname, "..", "piper/shim.js"), "utf8");
-            assert.match(src, /var mid = busy\(\);[^]*?disposeAll\(\); state = "error"; var r = revert\(\); show\(m \+ "\. " \+ after\(r, mid\)/);
-          });
-          REPLACEMENT_EOF
-          sha256sum test/piper-small-fixes.test.js
-          echo "--- against the candidate gate, the Chromium case is expected to fail"
-          node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/new.tap 2>&1 || true
-          grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/new.tap | cut -c1-200
-      - name: Corrected gate, the smallest change, then the full suite
+          set +e
+          node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/psf.tap 2>&1
+          echo "EXIT=$?"
+          grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/psf.tap | cut -c1-200
+          true
+      - name: Mutations of the gate and the worker lifecycle, each must be caught
         run: |
           set -u
           cp piper/shim.js /tmp/shim.orig
-          python3 - <<'FIX'
-          p = "piper/shim.js"
-          s = open(p, encoding="utf-8").read()
-          old = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime);'
-          new = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime && typeof browser.runtime.getBrowserInfo === "function");'
-          assert s.count(old) == 1, "gate line not found exactly once"
-          open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-          print("gate corrected")
-          FIX
-          sha256sum piper/shim.js
-          node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/fixed.tap 2>&1 || true
-          grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/fixed.tap | cut -c1-200
-          npm ci --ignore-scripts >/dev/null 2>&1 || true
-          npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)' || true
-          node --test --test-reporter=tap test/*.test.js > /tmp/all.tap 2>&1 || true
-          grep -E '^# (tests|pass|fail)|^not ok' /tmp/all.tap | cut -c1-200
-      - name: Mutation checks, each must make the replacement fail
-        run: |
-          set -u
           python3 - <<'PY'
           import subprocess, shutil
-          s = open("piper/shim.js", encoding="utf-8").read()
+          s = open("/tmp/shim.orig", encoding="utf-8").read()
           muts = {
-            "constructing no longer clears the crash": ("    P.workerError = null;\n    var w = new Worker", "    var w = new Worker"),
-            "gate back to the namespace test (the Chromium hole)": ("typeof browser.runtime.getBrowserInfo === \"function\"", "true"),
-            "gate no longer needs the Firefox API to be a function": ("typeof browser.runtime.getBrowserInfo === \"function\"", "browser.runtime.getBrowserInfo !== undefined"),
-            "killPool no longer empties the pool": ("pool = []; poolRR = 0; worker = null;", "poolRR = 0; worker = null;"),
-            "killPool no longer terminates": ("try { pool[i].terminate(); } catch (e) {}", ""),
-            "pool size ignores core count": ("return (single && firefox && hc >= 4) ? POOL_MAX : 1;", "return (single && firefox) ? POOL_MAX : 1;"),
+              "constructing no longer clears the crash": ("    P.workerError = null;\n    var w = new Worker", "    var w = new Worker"),
+              "gate back to the shared namespace": ('typeof browser.runtime.getBrowserInfo === "function"', "true"),
+              "gate accepts a non-function API": ('typeof browser.runtime.getBrowserInfo === "function"', "browser.runtime.getBrowserInfo !== undefined"),
+              "killPool no longer empties the pool": ("pool = []; poolRR = 0; worker = null;", "poolRR = 0; worker = null;"),
+              "killPool no longer terminates": ("try { pool[i].terminate(); } catch (e) {}", ""),
+              "pool size ignores core count": ("return (single && firefox && hc >= 4) ? POOL_MAX : 1;", "return (single && firefox) ? POOL_MAX : 1;"),
           }
           for name, (a, b) in muts.items():
               assert s.count(a) == 1, name
@@ -273,90 +77,15 @@ jobs:
           shutil.copy("/tmp/shim.orig", "piper/shim.js")
           PY
           sha256sum piper/shim.js
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: gap-diag-replacement
-          path: |
-            /tmp/new.tap
-            /tmp/fixed.tap
-            /tmp/all.tap
-          if-no-files-found: warn
 
-  e2e-harness:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: Celestial-Arcane-patch-1
-      - name: Install and Chrome for Testing
-        run: |
-          set -u
-          npm ci --ignore-scripts 2>&1 | tail -2
-          npx --yes @puppeteer/browsers install chrome@stable --path /tmp/cft 2>&1 | tail -1
-          CB=$(find /tmp/cft -type f -name chrome | head -1)
-          echo "E2E_BROWSER=$CB" >> "$GITHUB_ENV"
-          "$CB" --version
-      - name: Build the three trees
-        run: |
-          set -eu
-          sh scripts/build.sh >/dev/null
-          rm -rf /tmp/cand /tmp/fix /tmp/v51 && mkdir -p /tmp/cand /tmp/fix /tmp/v51
-          unzip -q dist/*.zip -d /tmp/cand
-          cp -a /tmp/cand/. /tmp/fix/
-          curl -fsSL -o /tmp/v1051.zip "https://github.com/Celestial-Arcane/Read-Aloud/releases/download/v1.0.51/readaloud-extension-v1.0.51.zip"
-          sha256sum /tmp/v1051.zip
-          unzip -q /tmp/v1051.zip -d /tmp/v51
-          python3 - <<'FIX'
-          p = "/tmp/fix/piper/shim.js"
-          s = open(p, encoding="utf-8").read()
-          old = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime);'
-          new = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime && typeof browser.runtime.getBrowserInfo === "function");'
-          assert s.count(old) == 1
-          open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-          FIX
-          for t in cand fix v51; do cp -a test /tmp/$t/test; done
-          for t in cand fix v51; do ln -s "$GITHUB_WORKSPACE/node_modules" /tmp/$t/node_modules; done
-          sha256sum /tmp/cand/piper/shim.js /tmp/fix/piper/shim.js /tmp/v51/piper/shim.js
-      - name: Patch the harness in each tree, assertions untouched
-        run: |
-          set -eu
-          python3 -c "import base64;open('/tmp/patch-e2e.py','wb').write(base64.b64decode('aW1wb3J0IGlvLCBvcywgcmUsIHN5cwpwID0gc3lzLmFyZ3ZbMV0KcyA9IGlvLm9wZW4ocCwgZW5jb2Rpbmc9InV0Zi04IikucmVhZCgpCm9yaWcgPSBzCgojIDEpIHNjcmVlbnNob3QgZGlyZWN0b3J5OiB0aGUgb25lIGhhcmRjb2RlZCBwYXRoIHRoYXQgb25seSBleGlzdHMgb24gdGhlIGF1dGhvcidzIG1hY2hpbmUKYW5jaG9yID0gJ2NvbnN0IEVYVF9ESVIgPSBwYXRoLnJlc29sdmUoX19kaXJuYW1lLCAiLi4iKTsnCmFzc2VydCBzLmNvdW50KGFuY2hvcikgPT0gMQpzID0gcy5yZXBsYWNlKGFuY2hvciwgYW5jaG9yICsgJ1xuLy8gQmVuY2ggaGFybmVzczogc2NyZWVuc2hvdHMgZ28gdG8gYSB3cml0YWJsZSBkaXJlY3RvcnkgaW5zdGVhZCBvZiAvZG93bmxvYWRzL3JlYWRhbG91ZC5cbmNvbnN0IFNIT1RfRElSID0gcHJvY2Vzcy5lbnYuUkFfRTJFX1NIT1RTIHx8IHBhdGguam9pbihvcy50bXBkaXIoKSwgInJhLWUyZS1zaG90cyIpO1xuZnMubWtkaXJTeW5jKFNIT1RfRElSLCB7IHJlY3Vyc2l2ZTogdHJ1ZSB9KTsnLCAxKQpzID0gcy5yZXBsYWNlKCdwYXRoOiAiL2Rvd25sb2Fkcy9yZWFkYWxvdWQvaHRtbC1sb2FkZWQucG5nIicsICdwYXRoOiBwYXRoLmpvaW4oU0hPVF9ESVIsICJodG1sLWxvYWRlZC5wbmciKScsIDEpCgojIDIpIGJyb3dzZXI6IGtlZXAgdGhlIGF1dGhvcidzIGRlZmF1bHQgd2hlcmUgaXQgZXhpc3RzLCBmYWxsIGJhY2sgdG8gYSBuYW1lIG9uIFBBVEggZWxzZXdoZXJlCm9sZF9jaHJvbWUgPSAnJydjb25zdCBDSFJPTUUgPSBwcm9jZXNzLmVudi5FMkVfQlJPV1NFUiB8fAogIHJlcXVpcmUoIm5vZGU6Y2hpbGRfcHJvY2VzcyIpLmV4ZWNTeW5jKCJscyAtZCAiICsgcmVxdWlyZSgibm9kZTpvcyIpLmhvbWVkaXIoKSArICIvY2hyb21pdW0vbGludXgtKi9jaHJvbWUtbGludXgvY2hyb21lIikudG9TdHJpbmcoKS50cmltKCk7JycnCmFzc2VydCBzLmNvdW50KG9sZF9jaHJvbWUpID09IDEKbmV3X2Nocm9tZSA9ICcnJ2NvbnN0IENIUk9NRSA9IHByb2Nlc3MuZW52LkUyRV9CUk9XU0VSIHx8ICgoKSA9PiB7CiAgdHJ5IHsgcmV0dXJuIHJlcXVpcmUoIm5vZGU6Y2hpbGRfcHJvY2VzcyIpLmV4ZWNTeW5jKCJscyAtZCAiICsgcmVxdWlyZSgibm9kZTpvcyIpLmhvbWVkaXIoKSArICIvY2hyb21pdW0vbGludXgtKi9jaHJvbWUtbGludXgvY2hyb21lIikudG9TdHJpbmcoKS50cmltKCk7IH0KICBjYXRjaCAoZSkgeyByZXR1cm4gImNocm9taXVtIjsgfQp9KSgpOycnJwpzID0gcy5yZXBsYWNlKG9sZF9jaHJvbWUsIG5ld19jaHJvbWUsIDEpCgojIDMpIGNsZWFuIHNodXRkb3duOiBjbG9zZSBpZGxlIGtlZXAtYWxpdmUgc29ja2V0cyBzbyB0aGUgcHJvY2VzcyBjYW4gZXhpdCB3aXRob3V0IC0tdGVzdC1mb3JjZS1leGl0CnMgPSBzLnJlcGxhY2UoIiAgICAgIHRyYWNrZXIuY2xvc2UoKTsiLCAiICAgICAgdHJhY2tlci5jbG9zZUFsbENvbm5lY3Rpb25zICYmIHRyYWNrZXIuY2xvc2VBbGxDb25uZWN0aW9ucygpO1xuICAgICAgdHJhY2tlci5jbG9zZSgpOyIsIDEpCnMgPSBzLnJlcGxhY2UoIiAgICBzZXJ2ZXIuY2xvc2UoKTsiLCAiICAgIHNlcnZlci5jbG9zZUFsbENvbm5lY3Rpb25zICYmIHNlcnZlci5jbG9zZUFsbENvbm5lY3Rpb25zKCk7XG4gICAgc2VydmVyLmNsb3NlKCk7IiwgMSkKCmFzc2VydCBzICE9IG9yaWcKaW8ub3BlbihwLCAidyIsIGVuY29kaW5nPSJ1dGYtOCIpLndyaXRlKHMpCnByaW50KCJwYXRjaGVkICIgKyBwKQo='))"
-          for t in cand fix v51; do python3 /tmp/patch-e2e.py /tmp/$t/test/e2e.test.js; node --check /tmp/$t/test/e2e.test.js; done
-      - name: The existing e2e assertions on each tree, clean shutdown, no force-exit
-        run: |
-          set +e
-          for t in cand fix v51; do
-            echo "=== tree $t"
-            ( cd /tmp/$t && RA_E2E_SHOTS=/tmp/shots-$t timeout 420 node --test --test-reporter=tap test/e2e.test.js > /tmp/e2e-$t.tap 2>&1 )
-            echo "EXIT=$?"
-            grep -E '^# (tests|pass|fail)|^ *not ok|^ok |error:|voices available' /tmp/e2e-$t.tap | cut -c1-200
-            tail -6 /tmp/e2e-$t.tap | cut -c1-200
-          done
-          true
-      - name: Behavioural regression tests on each tree
-        run: |
-          set +e
-          python3 -c "import base64;open('/tmp/psf.js','wb').write(base64.b64decode('InVzZSBzdHJpY3QiOwovLyBVbml0IHRlc3RzIGZvciB0aHJlZSBzbWFsbCBQaXBlciBmYWlsdXJlLXBhdGggZml4ZXMuIFRoZSBmdW5jdGlvbnMgbGl2ZSBpbnNpZGUgYnJvd3Nlci93b3JrZXIgc2NyaXB0cyB0aGF0Ci8vIGNhbm5vdCBiZSByZXF1aXJlZCwgc28gZWFjaCBpcyBjdXQgb3V0IG9mIGl0cyBzb3VyY2UgYnkgbmFtZSAoYnJhY2UgbWF0Y2hpbmcpIGFuZCBydW4gaW4gYSB2bSBzYW5kYm94Lgpjb25zdCB0ZXN0ID0gcmVxdWlyZSgibm9kZTp0ZXN0Iik7CmNvbnN0IGFzc2VydCA9IHJlcXVpcmUoIm5vZGU6YXNzZXJ0L3N0cmljdCIpOwpjb25zdCBmcyA9IHJlcXVpcmUoImZzIik7CmNvbnN0IHBhdGggPSByZXF1aXJlKCJwYXRoIik7CmNvbnN0IHZtID0gcmVxdWlyZSgidm0iKTsKCmZ1bmN0aW9uIGN1dChmaWxlLCBuYW1lKSB7CiAgY29uc3Qgc3JjID0gZnMucmVhZEZpbGVTeW5jKHBhdGguam9pbihfX2Rpcm5hbWUsICIuLiIsIGZpbGUpLCAidXRmOCIpLnJlcGxhY2UoL1xyXG4vZywgIlxuIik7CiAgY29uc3Qgc3RhcnQgPSBzcmMuaW5kZXhPZigiZnVuY3Rpb24gIiArIG5hbWUgKyAiKCIpOwogIGFzc2VydC5vayhzdGFydCA+PSAwLCBuYW1lICsgIiBub3QgZm91bmQgaW4gIiArIGZpbGUpOwogIGxldCBpID0gc3JjLmluZGV4T2YoInsiLCBzdGFydCksIGRlcHRoID0gMDsKICBmb3IgKDsgaSA8IHNyYy5sZW5ndGg7IGkrKykgewogICAgaWYgKHNyY1tpXSA9PT0gInsiKSBkZXB0aCsrOwogICAgZWxzZSBpZiAoc3JjW2ldID09PSAifSIgJiYgLS1kZXB0aCA9PT0gMCkgYnJlYWs7CiAgfQogIHJldHVybiBzcmMuc2xpY2Uoc3RhcnQsIGkgKyAxKTsKfQpmdW5jdGlvbiBsb2FkKGZpbGUsIG5hbWVzLCBnbG9iYWxzKSB7CiAgY29uc3QgY3R4ID0gdm0uY3JlYXRlQ29udGV4dChPYmplY3QuYXNzaWduKHsgUHJvbWlzZSwgU3RyaW5nIH0sIGdsb2JhbHMgfHwge30pKTsKICB2bS5ydW5JbkNvbnRleHQobmFtZXMubWFwKChuKSA9PiBjdXQoZmlsZSwgbikpLmpvaW4oIlxuIiksIGN0eCk7CiAgcmV0dXJuIGN0eDsKfQoKdGVzdCgiY3Jhc2ggbm90ZTogbmFtZXMgdGhlIGNyYXNoIHJlYXNvbiBhbmQgb2ZmZXJzIG5vIGRvd25sb2FkIiwgKCkgPT4gewogIGNvbnN0IHsgY3Jhc2hOb3RlVGV4dCB9ID0gbG9hZCgicGlwZXIvc2hpbS5qcyIsIFsiY3Jhc2hOb3RlVGV4dCJdKTsKICBjb25zdCB0ID0gY3Jhc2hOb3RlVGV4dCh7IG5hbWU6ICJBbXkiIH0sICJvdXQgb2YgbWVtb3J5Iik7CiAgYXNzZXJ0Lm1hdGNoKHQsIC9BbXkgY291bGQgbm90IHN0YXJ0Lyk7CiAgYXNzZXJ0Lm1hdGNoKHQsIC9QaXBlciB3b3JrZXIgc3RvcHBlZCBcKG91dCBvZiBtZW1vcnlcKS8pOwogIGFzc2VydC5kb2VzTm90TWF0Y2godCwgL1ByZXNzIERvd25sb2FkIG5vd3xub3QgZG93bmxvYWRlZCB5ZXQvKTsKfSk7Cgp0ZXN0KCJzaGltOiBub3RTdG9yZWQgc2hvd3MgdGhlIGNyYXNoIG5vdGUgb25seSB3aGlsZSBhIHdvcmtlciBjcmFzaCBpcyByZWNvcmRlZCwgYW5kIGEgbmV3IHdvcmtlciBjbGVhcnMgaXQiLCAoKSA9PiB7CiAgY29uc3Qgc3JjID0gZnMucmVhZEZpbGVTeW5jKHBhdGguam9pbihfX2Rpcm5hbWUsICIuLiIsICJwaXBlci9zaGltLmpzIiksICJ1dGY4Iik7CiAgYXNzZXJ0Lm1hdGNoKHNyYywgL2lmIFwoUFwud29ya2VyRXJyb3JcKSBceyBzaG93XChjcmFzaE5vdGVUZXh0XCh2LCBQXC53b3JrZXJFcnJvclwpLCBceyBjeDogdHJ1ZSBcfVwpOyByZXR1cm47IFx9Lyk7Cn0pOwoKLy8gVGhlIHNlY29uZCBoYWxmIG9mIHRoZSB0ZXN0IGFib3ZlIHVzZWQgdG8gbWF0Y2ggdGhlIHNpbmdsZS13b3JrZXIgc291cmNlIHRleHQuIFdoYXQgaXQgcHJvdGVjdHMgaXMgYmVoYXZpb3VyOgovLyBhIHdvcmtlciBjcmFzaCBzdGF5cyByZWNvcmRlZCB1bnRpbCBhIE5FVyB3b3JrZXIgaXMgY29uc3RydWN0ZWQsIGFuZCBjb25zdHJ1Y3Rpbmcgb25lIGNsZWFycyBpdC4gVGhlIHdvcmtlcgovLyBpcyBub3cgYnVpbHQgYnkgbWFrZVdvcmtlcigpIGFuZCBoYW5kZWQgb3V0IGJ5IGdldFdvcmtlcigpLCBzbyB0aGUgYmVoYXZpb3VyIGlzIGV4ZXJjaXNlZCBvbiB0aG9zZSBpbnN0ZWFkLgpmdW5jdGlvbiBwb29sQ3R4KGV4dHJhKSB7CiAgY29uc3QgbWFkZSA9IFtdOwogIGNsYXNzIEZha2VXb3JrZXIgeyBjb25zdHJ1Y3Rvcih1cmwpIHsgdGhpcy51cmwgPSB1cmw7IHRoaXMudGVybWluYXRlZCA9IGZhbHNlOyBtYWRlLnB1c2godGhpcyk7IH0gdGVybWluYXRlKCkgeyB0aGlzLnRlcm1pbmF0ZWQgPSB0cnVlOyB9IH0KICBjb25zdCBoYW5kbGVXTXNnID0gZnVuY3Rpb24gb25Nc2coKSB7fSwgaGFuZGxlV0VyciA9IGZ1bmN0aW9uIG9uRXJyKCkge307CiAgY29uc3QgUCA9IHsgd29ya2VyRXJyb3I6IG51bGwgfTsKICBjb25zdCBnID0gT2JqZWN0LmFzc2lnbih7IFAsIFJPT1Q6ICJyb290LyIsIFdvcmtlcjogRmFrZVdvcmtlciwgaGFuZGxlV01zZywgaGFuZGxlV0VyciwgcG9vbDogW10sIHBvb2xSUjogMCwgd29ya2VyOiBudWxsLCBQT09MX01BWDogMiwKICAgIG5hdmlnYXRvcjogeyBoYXJkd2FyZUNvbmN1cnJlbmN5OiAxIH0sIFNoYXJlZEFycmF5QnVmZmVyOiB1bmRlZmluZWQsIGJyb3dzZXI6IHVuZGVmaW5lZCB9LCBleHRyYSB8fCB7fSk7CiAgY29uc3QgY3R4ID0gbG9hZCgicGlwZXIvc2hpbS5qcyIsIFsicG9vbFNpemUiLCAibWFrZVdvcmtlciIsICJnZXRXb3JrZXIiLCAia2lsbFBvb2wiXSwgZyk7CiAgcmV0dXJuIHsgY3R4LCBtYWRlLCBQLCBoYW5kbGVXTXNnLCBoYW5kbGVXRXJyIH07Cn0KCnRlc3QoInNoaW06IGNvbnN0cnVjdGluZyBhIHdvcmtlciBjbGVhcnMgYSByZWNvcmRlZCBjcmFzaCBhbmQgd2lyZXMgdGhlIGhhbmRsZXJzIHRvIHRoZSBzaGlwcGVkIGZpbGUiLCAoKSA9PiB7CiAgY29uc3QgeyBjdHgsIG1hZGUsIFAsIGhhbmRsZVdNc2csIGhhbmRsZVdFcnIgfSA9IHBvb2xDdHgoKTsKICBQLndvcmtlckVycm9yID0gIm91dCBvZiBtZW1vcnkiOwogIGNvbnN0IHcgPSBjdHgubWFrZVdvcmtlcigpOwogIGFzc2VydC5lcXVhbChQLndvcmtlckVycm9yLCBudWxsKTsKICBhc3NlcnQuZXF1YWwobWFkZS5sZW5ndGgsIDEpOwogIGFzc2VydC5lcXVhbCh3LnVybCwgInJvb3Qvd29ya2VyLmpzIik7CiAgYXNzZXJ0LmVxdWFsKHcub25tZXNzYWdlLCBoYW5kbGVXTXNnKTsKICBhc3NlcnQuZXF1YWwody5vbmVycm9yLCBoYW5kbGVXRXJyKTsKfSk7Cgp0ZXN0KCJzaGltOiBoYW5kaW5nIG91dCBhbiBleGlzdGluZyB3b3JrZXIgZG9lcyBub3QgY2xlYXIgYSByZWNvcmRlZCBjcmFzaDsgb25seSBhIG5ldyB3b3JrZXIgZG9lcyIsICgpID0+IHsKICBjb25zdCB7IGN0eCwgbWFkZSwgUCB9ID0gcG9vbEN0eCgpOwogIGNvbnN0IGZpcnN0ID0gY3R4LmdldFdvcmtlcigpOwogIGFzc2VydC5lcXVhbChtYWRlLmxlbmd0aCwgMSk7CiAgUC53b3JrZXJFcnJvciA9ICJvdXQgb2YgbWVtb3J5IjsKICBjb25zdCBhZ2FpbiA9IGN0eC5nZXRXb3JrZXIoKTsKICBhc3NlcnQuZXF1YWwoYWdhaW4sIGZpcnN0KTsKICBhc3NlcnQuZXF1YWwobWFkZS5sZW5ndGgsIDEpOwogIGFzc2VydC5lcXVhbChQLndvcmtlckVycm9yLCAib3V0IG9mIG1lbW9yeSIpOwogIGN0eC5raWxsUG9vbCgpOwogIGN0eC5nZXRXb3JrZXIoKTsKICBhc3NlcnQuZXF1YWwobWFkZS5sZW5ndGgsIDIpOwogIGFzc2VydC5lcXVhbChQLndvcmtlckVycm9yLCBudWxsKTsKfSk7Cgp0ZXN0KCJzaGltOiB0aGUgcG9vbCBpcyB0d28gd29ya2VycyBvbmx5IHdoZXJlIGl0IHdhcyBtZWFzdXJlZCwgYW5kIGV4YWN0bHkgb25lIGV2ZXJ5d2hlcmUgZWxzZSIsICgpID0+IHsKICBjb25zdCBmZiA9IHsgcnVudGltZTogeyBnZXRCcm93c2VySW5mbygpIHt9IH0gfTsKICBjb25zdCBzaXplID0gKGhjLCBzYWIsIGJyKSA9PiBwb29sQ3R4KHsgbmF2aWdhdG9yOiB7IGhhcmR3YXJlQ29uY3VycmVuY3k6IGhjIH0sIFNoYXJlZEFycmF5QnVmZmVyOiBzYWIsIGJyb3dzZXI6IGJyIH0pLmN0eC5wb29sU2l6ZSgpOwogIGFzc2VydC5lcXVhbChzaXplKDQsIHVuZGVmaW5lZCwgZmYpLCAyKTsKICBhc3NlcnQuZXF1YWwoc2l6ZSg4LCB1bmRlZmluZWQsIGZmKSwgMik7CiAgYXNzZXJ0LmVxdWFsKHNpemUoMywgdW5kZWZpbmVkLCBmZiksIDEpOwogIGFzc2VydC5lcXVhbChzaXplKDEsIHVuZGVmaW5lZCwgZmYpLCAxKTsKICBhc3NlcnQuZXF1YWwoc2l6ZSg0LCBmdW5jdGlvbiBTaGFyZWRBcnJheUJ1ZmZlcigpIHt9LCBmZiksIDEpOwogIGFzc2VydC5lcXVhbChzaXplKDQsIHVuZGVmaW5lZCwgdW5kZWZpbmVkKSwgMSk7CiAgYXNzZXJ0LmVxdWFsKHNpemUoNCwgdW5kZWZpbmVkLCB7fSksIDEpOwp9KTsKCi8vIE1lYXN1cmVkIG9uIHRoZSByZWFsIGJ1aWxkczogYSBDaHJvbWl1bSBleHRlbnNpb24gcGFnZSBleHBvc2VzIGEgYnJvd3NlciBvYmplY3Qgd2l0aCBhIHJ1bnRpbWUKLy8gcHJvcGVydHkgdG9vICh0eXBlb2YgYnJvd3NlciAib2JqZWN0IiwgYnJvd3Nlci5ydW50aW1lIHByZXNlbnQpLCBzbyB0aGUgbmFtZXNwYWNlIGFsb25lIGRvZXMgbm90Ci8vIHRlbGwgRmlyZWZveCBmcm9tIENocm9taXVtLiBydW50aW1lLmdldEJyb3dzZXJJbmZvIGlzIHRoZSBGaXJlZm94LW9ubHkgQVBJOiBhIGZ1bmN0aW9uIGluIEZpcmVmb3gKLy8gMTUzLCBhYnNlbnQgaW4gQ2hyb21pdW0gMTYwLiBUaGVzZSBjYXNlcyBwaW4gdGhhdCwgaW5jbHVkaW5nIHRoZSBvbmUgdGhhdCBtYXR0ZXJzIGhlcmUsIENocm9taXVtCi8vIHdpdGggc2hhcmVkIG1lbW9yeSBhYnNlbnQsIHdoaWNoIG11c3Qgc3RpbGwgcnVuIGEgc2luZ2xlIHdvcmtlci4KdGVzdCgic2hpbTogYSBDaHJvbWl1bS1saWtlIG5hbWVzcGFjZSBpcyBub3QgRmlyZWZveCwgZXZlbiB3aXRoIHNoYXJlZCBtZW1vcnkgYWJzZW50IiwgKCkgPT4gewogIGNvbnN0IHNpemUgPSAoaGMsIHNhYiwgYnIpID0+IHBvb2xDdHgoeyBuYXZpZ2F0b3I6IHsgaGFyZHdhcmVDb25jdXJyZW5jeTogaGMgfSwgU2hhcmVkQXJyYXlCdWZmZXI6IHNhYiwgYnJvd3NlcjogYnIgfSkuY3R4LnBvb2xTaXplKCk7CiAgYXNzZXJ0LmVxdWFsKHNpemUoNCwgdW5kZWZpbmVkLCB7IHJ1bnRpbWU6IHt9IH0pLCAxKTsKICBhc3NlcnQuZXF1YWwoc2l6ZSg0LCB1bmRlZmluZWQsIHsgcnVudGltZTogeyBnZXRCcm93c2VySW5mbzogMSB9IH0pLCAxKTsKICBhc3NlcnQuZXF1YWwoc2l6ZSg0LCB1bmRlZmluZWQsIHsgcnVudGltZTogeyBnZXRCcm93c2VySW5mbzogImZ1bmN0aW9uIiB9IH0pLCAxKTsKICBhc3NlcnQuZXF1YWwoc2l6ZSg0LCB1bmRlZmluZWQsIHsgcnVudGltZTogeyBnZXRCcm93c2VySW5mbygpIHt9IH0gfSksIDIpOwp9KTsKCnRlc3QoInNoaW06IHdpdGggYSBwb29sIG9mIHR3bywgdGhlIHNlY29uZCB3b3JrZXIgaXMgYnVpbHQgb25jZSBhbmQgcmVxdWVzdHMgdGhlbiBhbHRlcm5hdGU7IGtpbGxQb29sIHRlcm1pbmF0ZXMgZXZlcnkgd29ya2VyIiwgKCkgPT4gewogIGNvbnN0IHsgY3R4LCBtYWRlIH0gPSBwb29sQ3R4KHsgbmF2aWdhdG9yOiB7IGhhcmR3YXJlQ29uY3VycmVuY3k6IDQgfSwgYnJvd3NlcjogeyBydW50aW1lOiB7IGdldEJyb3dzZXJJbmZvKCkge30gfSB9IH0pOwogIGNvbnN0IGEgPSBjdHguZ2V0V29ya2VyKCksIGIgPSBjdHguZ2V0V29ya2VyKCksIGMgPSBjdHguZ2V0V29ya2VyKCksIGQgPSBjdHguZ2V0V29ya2VyKCk7CiAgYXNzZXJ0LmVxdWFsKG1hZGUubGVuZ3RoLCAyKTsKICBhc3NlcnQubm90RXF1YWwoYSwgYik7CiAgYXNzZXJ0LmVxdWFsKGMsIGEpOwogIGFzc2VydC5lcXVhbChkLCBiKTsKICBjdHgua2lsbFBvb2woKTsKICBhc3NlcnQub2sobWFkZS5ldmVyeSgodykgPT4gdy50ZXJtaW5hdGVkKSk7CiAgYXNzZXJ0LmVxdWFsKGN0eC5nZXRXb3JrZXIoKS50ZXJtaW5hdGVkLCBmYWxzZSk7CiAgYXNzZXJ0LmVxdWFsKG1hZGUubGVuZ3RoLCAzKTsKfSk7Cgp0ZXN0KCJwZXJzaXN0RnJlc2g6IGEgZmFpbGVkIHdyaXRlIHJlbW92ZXMgd2hhdCB0aGlzIGNhbGwgY3JlYXRlZCBhbmQgcmV0aHJvd3MiLCBhc3luYyAoKSA9PiB7CiAgY29uc3QgcmVtb3ZlZCA9IFtdLCB3cml0dGVuID0gW107CiAgY29uc3Qgd3JpdGVTdG9yZWQgPSAoZCwgbikgPT4geyB3cml0dGVuLnB1c2gobik7IHJldHVybiBuID09PSAidi5vbm54IiA/IFByb21pc2UucmVqZWN0KG5ldyBFcnJvcigiYm9vbSIpKSA6IFByb21pc2UucmVzb2x2ZSgpOyB9OwogIGNvbnN0IHJlbW92ZVN0b3JlZCA9IChkLCBuKSA9PiB7IHJlbW92ZWQucHVzaChuKTsgcmV0dXJuIFByb21pc2UucmVzb2x2ZSgpOyB9OwogIGNvbnN0IHsgcGVyc2lzdEZyZXNoIH0gPSBsb2FkKCJwaXBlci93b3JrZXIuanMiLCBbInBlcnNpc3RGcmVzaCJdLCB7IHdyaXRlU3RvcmVkLCByZW1vdmVTdG9yZWQgfSk7CiAgYXdhaXQgYXNzZXJ0LnJlamVjdHMocGVyc2lzdEZyZXNoKHt9LCB7IGZyZXNoOiB0cnVlIH0sIHsgZnJlc2g6IHRydWUgfSwgInYub25ueC5qc29uIiwgInYub25ueCIsIDEsIDIpLCAvYm9vbS8pOwogIGFzc2VydC5kZWVwRXF1YWwod3JpdHRlbiwgWyJ2Lm9ubnguanNvbiIsICJ2Lm9ubngiXSk7CiAgYXNzZXJ0LmRlZXBFcXVhbChyZW1vdmVkLnNvcnQoKSwgWyJ2Lm9ubngiLCAidi5vbm54Lmpzb24iXSk7Cn0pOwoKdGVzdCgicGVyc2lzdEZyZXNoOiBzdWNjZXNzIHJlbW92ZXMgbm90aGluZzsgY29waWVzIHRoYXQgd2VyZSBub3QgZnJlc2ggYXJlIG5ldmVyIHJlbW92ZWQiLCBhc3luYyAoKSA9PiB7CiAgY29uc3QgcmVtb3ZlZCA9IFtdOwogIGNvbnN0IG9rID0gKCkgPT4gUHJvbWlzZS5yZXNvbHZlKCk7CiAgY29uc3QgcmVtb3ZlU3RvcmVkID0gKGQsIG4pID0+IHsgcmVtb3ZlZC5wdXNoKG4pOyByZXR1cm4gUHJvbWlzZS5yZXNvbHZlKCk7IH07CiAgbGV0IGN0eCA9IGxvYWQoInBpcGVyL3dvcmtlci5qcyIsIFsicGVyc2lzdEZyZXNoIl0sIHsgd3JpdGVTdG9yZWQ6IG9rLCByZW1vdmVTdG9yZWQgfSk7CiAgYXdhaXQgY3R4LnBlcnNpc3RGcmVzaCh7fSwgeyBmcmVzaDogdHJ1ZSB9LCB7IGZyZXNoOiB0cnVlIH0sICJqIiwgIm0iLCAxLCAyKTsKICBhc3NlcnQuZGVlcEVxdWFsKHJlbW92ZWQsIFtdKTsKICBjdHggPSBsb2FkKCJwaXBlci93b3JrZXIuanMiLCBbInBlcnNpc3RGcmVzaCJdLCB7IHdyaXRlU3RvcmVkOiAoZCwgbikgPT4gKG4gPT09ICJtIiA/IFByb21pc2UucmVqZWN0KG5ldyBFcnJvcigieCIpKSA6IFByb21pc2UucmVzb2x2ZSgpKSwgcmVtb3ZlU3RvcmVkIH0pOwogIGF3YWl0IGFzc2VydC5yZWplY3RzKGN0eC5wZXJzaXN0RnJlc2goe30sIHsgZnJlc2g6IGZhbHNlIH0sIHsgZnJlc2g6IHRydWUgfSwgImoiLCAibSIsIDEsIDIpLCAveC8pOwogIGFzc2VydC5kZWVwRXF1YWwocmVtb3ZlZCwgWyJtIl0pOwp9KTsKCnRlc3QoImVycm9yVGV4dCBhbmQgc2hvcnRFcnI6IGEgZnVsbCBzdG9yYWdlIHF1b3RhIGlzIG5hbWVkLCBvdGhlciBlcnJvcnMgdW5jaGFuZ2VkIiwgKCkgPT4gewogIGNvbnN0IHsgZXJyb3JUZXh0IH0gPSBsb2FkKCJwaXBlci93b3JrZXIuanMiLCBbImVycm9yVGV4dCJdKTsKICBjb25zdCBxID0gT2JqZWN0LmFzc2lnbihuZXcgRXJyb3IoIlRoZSBxdW90YSBoYXMgYmVlbiBleGNlZWRlZC4iKSwgeyBuYW1lOiAiUXVvdGFFeGNlZWRlZEVycm9yIiB9KTsKICBhc3NlcnQubWF0Y2goZXJyb3JUZXh0KHEpLCAvXnN0b3JhZ2UgcXVvdGEgZXhjZWVkZWQ6IC8pOwogIGFzc2VydC5tYXRjaChlcnJvclRleHQoeyBuYW1lOiAiUXVvdGFFeGNlZWRlZEVycm9yIiwgbWVzc2FnZTogIiIgfSksIC9ec3RvcmFnZSBxdW90YSBleGNlZWRlZC8pOwogIGFzc2VydC5lcXVhbChlcnJvclRleHQobmV3IEVycm9yKCJIVFRQIDQwNCIpKSwgIkhUVFAgNDA0Iik7CiAgY29uc3QgeyBzaG9ydEVyciB9ID0gbG9hZCgic2hhcmVkL3ZvaWNlLWRyb3Bkb3duLmpzIiwgWyJzaG9ydEVyciJdKTsKICBhc3NlcnQubWF0Y2goc2hvcnRFcnIoZXJyb3JUZXh0KHEpKSwgL25vIHN0b3JhZ2Ugc3BhY2UgbGVmdC4qcXVvdGEvKTsKICBhc3NlcnQuZXF1YWwoc2hvcnRFcnIoIkhUVFAgNTAzIiksICJ0aGUgc2VydmVyIGFuc3dlcmVkIEhUVFAgNTAzIik7CiAgYXNzZXJ0LmVxdWFsKHNob3J0RXJyKCJzb21ldGhpbmcgb2RkIiksICJ0aGUgZG93bmxvYWQgc3RvcHBlZCIpOwogIGFzc2VydC5lcXVhbChzaG9ydEVycigidGhlIGRvd25sb2FkZWQgZmlsZSBkb2VzIG5vdCBtYXRjaCB0aGUgZXhwZWN0ZWQgY2hlY2tzdW0iKSwgInRoZSBmaWxlIGRpZCBub3QgbWF0Y2ggaXRzIGNoZWNrc3VtIik7Cn0pOwoKdGVzdCgiYWZ0ZXI6IG5vICdQcmVzcyBQbGF5JyB3aGVuIHRoZSBmYWlsdXJlIGNhbWUgbWlkLXNwZWVjaCAocmVhZGluZyBjYXJyaWVzIG9uKTsga2VwdCBvdGhlcndpc2UiLCAoKSA9PiB7CiAgY29uc3QgY3R4ID0gbG9hZCgicGlwZXIvc2hpbS5qcyIsIFsiYWZ0ZXIiLCAic3lzTmFtZSJdLCB7IHNlbDogeyBvcHRpb25zOiBbeyB0ZXh0Q29udGVudDogIkdvb2dsZSBEZXV0c2NoIChkZS1ERSwgbG9jYWwpIiB9XSwgc2VsZWN0ZWRJbmRleDogMCB9IH0pOwogIGFzc2VydC5lcXVhbChjdHguYWZ0ZXIoInJlc3RvcmVkIiwgdHJ1ZSksICJTd2l0Y2hlZCBiYWNrIHRvIEdvb2dsZSBEZXV0c2NoLiIpOwogIGFzc2VydC5lcXVhbChjdHguYWZ0ZXIoInJlc3RvcmVkIiwgZmFsc2UpLCAiU3dpdGNoZWQgYmFjayB0byBHb29nbGUgRGV1dHNjaC4gUHJlc3MgUGxheSB0byBjb250aW51ZS4iKTsKICBhc3NlcnQuZXF1YWwoY3R4LmFmdGVyKCJyZXN0b3JlZCIpLCAiU3dpdGNoZWQgYmFjayB0byBHb29nbGUgRGV1dHNjaC4gUHJlc3MgUGxheSB0byBjb250aW51ZS4iKTsKICBhc3NlcnQuZXF1YWwoY3R4LmFmdGVyKCJub25lIiwgdHJ1ZSksICJQaWNrIGEgdm9pY2UgdG8gY29udGludWUuIik7CiAgY29uc3Qgc3JjID0gZnMucmVhZEZpbGVTeW5jKHBhdGguam9pbihfX2Rpcm5hbWUsICIuLiIsICJwaXBlci9zaGltLmpzIiksICJ1dGY4Iik7CiAgYXNzZXJ0Lm1hdGNoKHNyYywgL3ZhciBtaWQgPSBidXN5XChcKTtbXl0qP2Rpc3Bvc2VBbGxcKFwpOyBzdGF0ZSA9ICJlcnJvciI7IHZhciByID0gcmV2ZXJ0XChcKTsgc2hvd1wobSBcKyAiXC4gIiBcKyBhZnRlclwociwgbWlkXCkvKTsKfSk7Cg=='))"
-          for t in cand fix v51; do
-            echo "=== tree $t"
-            cp /tmp/psf.js /tmp/$t/test/piper-small-fixes.test.js
-            ( cd /tmp/$t && node --test --test-reporter=tap test/piper-small-fixes.test.js > /tmp/beh-$t.tap 2>&1 )
-            echo "EXIT=$?"
-            grep -E '^# (tests|pass|fail)|^ *not ok' /tmp/beh-$t.tap | cut -c1-200
-          done
-          true
 
   firefox:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
-          path: cand
       - name: Install Firefox ESR, geckodriver and an audio sink
         run: |
           set -eux
@@ -379,25 +108,26 @@ jobs:
           sleep 2
           pactl load-module module-null-sink sink_name=rasink || true
           pactl set-default-sink rasink || true
-      - name: Build the candidate exactly as staged
+      - name: Build the package from the branch, exactly as it ships
         run: |
           set -eux
-          cd cand
           sha256sum piper/shim.js piper/worker.js
           sh scripts/build.sh
-          cd ..
+          ls -l dist/*.zip
+          sha256sum dist/*.zip
           rm -rf /tmp/real && mkdir -p /tmp/real
-          unzip -q cand/dist/*.zip -d /tmp/real
+          unzip -q dist/*.zip -d /tmp/real
           sha256sum /tmp/real/piper/shim.js /tmp/real/piper/worker.js
           cp test/bench/probe.js /tmp/real/piper/test-probe.js
-          python3 - <<'PY'
+          python3 - <<'PROBE'
           p = "/tmp/real/reader/reader.html"
           s = open(p, encoding="utf-8").read()
           tag = '  <script src="../piper/test-probe.js"></script>\n'
           assert "test-probe" not in s
           s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
           open(p, "w", encoding="utf-8").write(s)
-          PY
+          print("probe injected, test harness only")
+          PROBE
           cp test/bench/fixture.txt /tmp/fx-base.txt
       - name: Patch the bench harness in this run only
         run: |
@@ -435,10 +165,10 @@ jobs:
           PATCH_EOF
           python3 /tmp/patch-harness.py
           node --check test/bench/gap-bench.js
-      - name: Firefox publication checks on the candidate
+      - name: Firefox checks on the package
         run: |
           set -u
-          for m in skip; do
+          for m in skip tabsw bgplay cycles stopq stopclean; do
             echo "=== mode $m"
             DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real $m "FX-$m" || echo "RUN FAILED $m"
           done
@@ -447,10 +177,42 @@ jobs:
           set -u
           python3 - <<'PY'
           import glob, json
+          def wk(x):
+              try:
+                  d = json.loads(x) if isinstance(x, str) else (x or {})
+                  return "%s/%s/%s" % (d.get("created", 0), d.get("killed", 0), d.get("created", 0) - d.get("killed", 0))
+              except Exception:
+                  return "?"
           for f in sorted(glob.glob("/tmp/lc-FX-*.json")):
               d = json.load(open(f))
-              d.pop("rms", None)
-              print(json.dumps(d))
+              t = d.get("tag")
+              if t == "FX-skip":
+                  line = "skip: first_start=%s prog=%s skips=%s landed=%s pick=%s after_pick=%s prev=%s stop_starts=%s stop_rms=%s wk_settled=%s rej=%s err=%s" % (
+                      d.get("first_start"), d.get("prog_playing"), [s.get("prog") for s in d.get("steps", [])], d.get("prog_landed"),
+                      str(d.get("pick"))[:24], d.get("prog_after_pick"), d.get("prog_after_prev"), d.get("starts_after_stop"),
+                      d.get("rms_after_stop"), wk(d.get("wk_settled")), d.get("rej"), d.get("errors"))
+              elif t == "FX-tabsw":
+                  line = "tabsw: switches=%s prog=%s wk=%s audio=%s stop_starts=%s stop_rms=%s wk_settled=%s rej=%s err=%s" % (
+                      d.get("switches"), d.get("prog_after_more"), wk(d.get("wk_after_switches")), d.get("audio_after_switches"),
+                      d.get("starts_after_stop"), d.get("rms_after_stop"), wk(d.get("wk_settled")), d.get("rej"), d.get("errors"))
+              elif t == "FX-bgplay":
+                  cyc = d.get("cycles", [])
+                  line = "bgplay: cycles=%s workers=%s audio=%s prog=%s stop_starts=%s stop_rms=%s wk_settled=%s rej=%s err=%s" % (
+                      len(cyc), [wk(c.get("wk_after_show")) for c in cyc], [c.get("audio_continues") for c in cyc],
+                      [c.get("prog_after") for c in cyc], d.get("starts_after_stop"), d.get("rms_after_stop"), wk(d.get("wk_settled")), d.get("rej"), d.get("errors"))
+              elif t == "FX-cycles":
+                  cyc = d.get("cycles", [])
+                  line = "cycles: n=%s resume_ms=%s workers=%s prog=%s err=%s" % (
+                      len(cyc), [c.get("resume_ms") for c in cyc], [wk(c.get("wk_after_hide")) for c in cyc], [c.get("progress_after") for c in cyc], d.get("errors"))
+              elif t == "FX-stopq":
+                  line = "stopq: at_stop=%s starts_after=%s rms_after=%s wk_after=%s settled=%s replay=%s prog=%s rej=%s err=%s" % (
+                      d.get("prog_at_stop"), d.get("starts_after_stop"), d.get("rms_after_stop"), wk(d.get("wk_after_stop")),
+                      wk(d.get("wk_settled")), d.get("audio_after_replay"), d.get("prog_after_replay"), d.get("rejections"), d.get("errors"))
+              else:
+                  line = "%s: starts_before=%s prog=%s stop=%s starts_after=%s rms_after=%s wk_after=%s settled=%s err=%s" % (
+                      t, d.get("starts_before_stop"), d.get("progress_before_stop"), d.get("stop_click"), d.get("starts_after_stop"),
+                      d.get("rms_after_stop"), wk(d.get("wk_after_stop")), wk(d.get("wk_settled")), d.get("errors"))
+              print(line)
           PY
       - uses: actions/upload-artifact@v4
         if: always()
@@ -461,56 +223,42 @@ jobs:
 
   chromium:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    continue-on-error: true
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
-          path: cand
-      - name: Build the candidate, a plain copy and a probe copy
+      - name: Build the package from the branch and a probe copy
         run: |
           set -eux
           sudo apt-get update -qq && sudo apt-get install -y -qq unzip zip >/dev/null
-          cd cand && sh scripts/build.sh && cd ..
+          sh scripts/build.sh
+          sha256sum dist/*.zip
           rm -rf /tmp/plain /tmp/real && mkdir -p /tmp/plain /tmp/real
-          unzip -q cand/dist/*.zip -d /tmp/plain
-          unzip -q cand/dist/*.zip -d /tmp/real
+          unzip -q dist/*.zip -d /tmp/plain
+          unzip -q dist/*.zip -d /tmp/real
           sha256sum /tmp/plain/piper/shim.js /tmp/plain/piper/worker.js
           cp test/bench/probe.js /tmp/real/piper/test-probe.js
-          python3 - <<'PY'
+          python3 - <<'PROBE'
           p = "/tmp/real/reader/reader.html"
           s = open(p, encoding="utf-8").read()
           tag = '  <script src="../piper/test-probe.js"></script>\n'
           s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
           open(p, "w", encoding="utf-8").write(s)
-          PY
+          PROBE
           cp test/bench/fixture.txt /tmp/fx-base.txt
-          rm -rf /tmp/fix && cp -a /tmp/real /tmp/fix
-          python3 - <<'FIX'
-          p = "/tmp/fix/piper/shim.js"
-          s = open(p, encoding="utf-8").read()
-          old = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime);'
-          new = '    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime && typeof browser.runtime.getBrowserInfo === "function");'
-          assert s.count(old) == 1
-          open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-          FIX
-          sha256sum /tmp/real/piper/shim.js /tmp/fix/piper/shim.js
-          echo "FIXDIR=/tmp/fix" >> "$GITHUB_ENV"
-          google-chrome --version; chromedriver --version
-      - name: Chrome for Testing (branded Chrome ignores --load-extension)
+      - name: Chrome for Testing
         run: |
           set -eux
-          npx --yes @puppeteer/browsers install chrome@stable --path /tmp/cft
-          npx --yes @puppeteer/browsers install chromedriver@stable --path /tmp/cft
+          npx --yes @puppeteer/browsers install chrome@stable --path /tmp/cft 2>&1 | tail -1
+          npx --yes @puppeteer/browsers install chromedriver@stable --path /tmp/cft 2>&1 | tail -1
           CB=$(find /tmp/cft -type f -name chrome | head -1); CD=$(find /tmp/cft -type f -name chromedriver | head -1)
           echo "CHROME_BIN=$CB" >> "$GITHUB_ENV"; echo "CHROMEDRIVER=$CD" >> "$GITHUB_ENV"
-          "$CB" --version; "$CD" --version
-      - name: Chromium diagnostic and, if the reader renders, reload recovery
+          "$CB" --version
+      - name: Playback, Stop and reload/replay on the package
         run: |
-          set -u
-          cat > /tmp/chrome-diag.js <<'CHROMEDIAG_EOF'
+          set +e
+          cat > /tmp/chrome-diag.js <<'DIAG_EOF'
           "use strict";
           const { spawn } = require("node:child_process");
           const fs = require("node:fs"), crypto = require("node:crypto");
@@ -650,13 +398,11 @@ jobs:
             } catch (e) { out.error = String(e.message || e).slice(0, 500); emit(out); try { fs.writeFileSync("/tmp/lc-CHDIAG.json", JSON.stringify(out, null, 1)); } catch (x) {} }
             finally { try { if (SID) await stop(); } catch (e) {} drv.kill("SIGKILL"); }
           })();
-          CHROMEDIAG_EOF
-          DOC=/tmp/fx-base.txt timeout 600 node /tmp/chrome-diag.js /tmp/plain /tmp/real || echo "RUN FAILED CHDIAG"
-          echo "=== result file"
-          cat /tmp/lc-CHDIAG.json 2>/dev/null || echo "no result file"
-      - name: Worker count in Chromium with shared memory deleted, both gates
+          DIAG_EOF
+          DOC=/tmp/fx-base.txt timeout 600 node /tmp/chrome-diag.js /tmp/plain /tmp/real; true
+      - name: Worker count, normal and with shared memory deleted
         run: |
-          set -u
+          set +e
           cat > /tmp/chrome-sab.js <<'SAB_EOF'
           "use strict";
           const { spawn } = require("node:child_process");
@@ -727,134 +473,35 @@ jobs:
             finally { try { if (SID) await stop(); } catch (e) {} drv.kill("SIGKILL"); }
           })();
           SAB_EOF
-          DOC=/tmp/fx-base.txt timeout 420 node /tmp/chrome-sab.js /tmp/real /tmp/fix || echo "RUN FAILED SAB"
-      - name: Stop state, corrected single worker against the v1.0.51 baseline
+          DOC=/tmp/fx-base.txt timeout 600 node /tmp/chrome-sab.js /tmp/real /tmp/real; true
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Install and Chrome for Testing
         run: |
           set -u
-          curl -fsSL -o /tmp/v1051.zip "https://github.com/Celestial-Arcane/Read-Aloud/releases/download/v1.0.51/readaloud-extension-v1.0.51.zip"
-          sha256sum /tmp/v1051.zip
-          rm -rf /tmp/v51 && mkdir -p /tmp/v51 && unzip -q /tmp/v1051.zip -d /tmp/v51
-          sha256sum /tmp/v51/piper/shim.js /tmp/v51/piper/worker.js
-          cp test/bench/probe.js /tmp/v51/piper/test-probe.js
-          python3 - <<'PY'
-          p = "/tmp/v51/reader/reader.html"
-          s = open(p, encoding="utf-8").read()
-          tag = '  <script src="../piper/test-probe.js"></script>\n'
-          if "test-probe" not in s:
-              if '  <script src="../piper/packaged.js"></script>' in s:
-                  s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
-              elif '<script src="../piper/shim.js"></script>' in s:
-                  s = s.replace('<script src="../piper/shim.js"></script>', tag + '<script src="../piper/shim.js"></script>', 1)
-              else:
-                  raise SystemExit("no script anchor in the v1.0.51 reader page")
-              open(p, "w", encoding="utf-8").write(s)
-          print("probe in v1.0.51")
-          PY
-          cat > /tmp/chrome-stop.js <<'STOP_EOF'
-          "use strict";
-          const { spawn } = require("node:child_process");
-          const DOC = process.env.DOC || "/tmp/fx-base.txt";
-          const PORT = 9571, BASE = "http://127.0.0.1:" + PORT;
-          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-          async function req(m, u, b) { const r = await fetch(u, { method: m, headers: { "content-type": "application/json" }, body: b ? JSON.stringify(b) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(m + " " + u.replace(BASE, "") + " " + r.status + " " + JSON.stringify(j).slice(0, 160)); return j; }
-          const get = (u) => req("GET", u), post = (u, b) => req("POST", u, b || {});
-          let SID = null;
-          const X = async (s) => (await post(BASE + "/session/" + SID + "/execute/sync", { script: s, args: [] })).value;
-          const waitFor = async (d, fn, ms) => { const e = Date.now() + ms; while (Date.now() < e) { const v = await fn(); if (v) return v; await sleep(150); } return null; };
-          const HOOK = "window.__ev=[];window.__rms=[];try{var a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(){try{var b=this.buffer;if(b){var d=b.getChannelData(0),s=0,n=Math.min(d.length,200000);for(var i=0;i<n;i++)s+=d[i]*d[i];window.__rms.push(Math.sqrt(s/n));}}catch(e){}window.__ev.push({p:performance.now()});return a.apply(this,arguments);};}catch(e){}return 1";
-          async function launch(dir) {
-            const co = { args: ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--user-data-dir=/tmp/cs-" + Math.random().toString(36).slice(2), "--load-extension=" + dir, "--disable-features=DisableLoadExtensionCommandLineSwitch", "--autoplay-policy=no-user-gesture-required", "--no-first-run"], excludeSwitches: ["disable-extensions"] };
-            if (process.env.CHROME_BIN) co.binary = process.env.CHROME_BIN;
-            const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": co } } });
-            SID = s.value.sessionId;
-          }
-          async function close() { try { await req("DELETE", BASE + "/session/" + SID); } catch (e) {} SID = null; }
-          async function extId() {
-            await post(BASE + "/session/" + SID + "/url", { url: "chrome://extensions-internals/" });
-            await sleep(1800);
-            const t = await X("return document.body?document.body.innerText:''");
-            try { const e = JSON.parse(t).find((x) => /ReadAloud/.test(x.name)); if (e) return e.id; } catch (x) {}
-            const i = t.indexOf('"name": "ReadAloud'); if (i < 0) return null;
-            const m = [...t.slice(0, i).matchAll(/"id": "([a-p]{32})"/g)].pop(); return m ? m[1] : null;
-          }
-          async function one(id, synthetic, stopAt) {
-            const v = { stopAt };
-            if (synthetic) { try { await post(BASE + "/session/" + SID + "/chromium/send_command", { cmd: "Page.addScriptToEvaluateOnNewDocument", params: { source: "try{delete self.SharedArrayBuffer;}catch(e){}" } }); } catch (e) { v.prescript = "failed"; } }
-            await post(BASE + "/session/" + SID + "/url", { url: "chrome-extension://" + id + "/reader/reader.html?pmode=play" });
-            await waitFor("ready", async () => (await X("return document.readyState")) === "complete", 30000);
-            await sleep(1200);
-            v.sab = await X("return typeof SharedArrayBuffer");
-            await waitFor("voices", async () => { const n = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:0"); return n || null; }, 30000);
-            await X(HOOK);
-            const el = async (css) => (await post(BASE + "/session/" + SID + "/element", { using: "css selector", value: css })).value["element-6066-11e4-a52e-4f735466cecf"];
-            const i = await el("#file-input");
-            await post(BASE + "/session/" + SID + "/element/" + i + "/value", { text: DOC });
-            await waitFor("loaded", async () => /^Loaded/.test(await X("return document.getElementById('progress').textContent")), 40000);
-            if (!(await X("return /is loaded/i.test((document.getElementById('piper-note')||{textContent:''}).textContent)"))) {
-              await X("var l=document.getElementById('language'); l.value='en'; l.dispatchEvent(new Event('change')); return 1");
-              await sleep(1000);
-              v.voice = await X("var s=document.getElementById('voice'); var i=[...s.options].findIndex(function(o){return /^Piper LJSpeech/.test(o.textContent.trim())}); if(i<0) return 'no-match'; s.selectedIndex=i; s.dispatchEvent(new Event('change')); return s.options[i].textContent.trim()");
-              await X("var n=document.getElementById('piper-note'); var b=n?[...n.querySelectorAll('button')].filter(function(x){return /Download now/i.test(x.textContent)})[0]:null; if(b) b.click(); return 1");
-              for (let k = 0; k < 250; k++) { await sleep(400); if (/is loaded/i.test(await X("return (document.getElementById('piper-note')||{textContent:''}).textContent"))) break; }
-            }
-            await post(BASE + "/session/" + SID + "/element/" + (await el("#play-toggle")) + "/click", {});
-            if (stopAt === "pending") {
-              const hit = await waitFor("pending", async () => {
-                const s = await X("return JSON.stringify({out:(window.__wkmsg||[]).filter(function(m){return m.dir==='out'}).length, ev:(window.__ev||[]).length, wk:(window.__wk||{created:0}).created})");
-                const o = JSON.parse(s);
-                if (o.ev >= 1) return "audio-first:" + JSON.stringify(o);
-                return (o.out >= 1 && o.wk >= 1) ? "pending:" + JSON.stringify(o) : null;
-              }, 40000);
-              v.trigger = hit || "timeout";
-            } else {
-              v.trigger = (await waitFor("audio", async () => ((await X("return (window.__ev||[]).length")) >= 2), 60000)) ? "audio:2" : "timeout";
-            }
-            v.starts_at_stop = await X("return (window.__ev||[]).length");
-            v.rms_at_stop = await X("return (window.__rms||[]).length");
-            v.wk_at_stop = await X("return JSON.stringify(window.__wk||null)");
-            v.prog_at_stop = await X("return document.getElementById('progress').textContent.trim().slice(0,44)");
-            v.stop_clicked = await X("var b=document.getElementById('stop'); var d=b.disabled; b.click(); return d?'was-disabled':'clicked'");
-            await sleep(500);
-            v.wk_500ms = await X("return JSON.stringify(window.__wk||null)");
-            await sleep(8000);
-            v.wk_settled = await X("return JSON.stringify(window.__wk||null)");
-            v.starts_settled = await X("return (window.__ev||[]).length");
-            v.rms_settled = await X("return (window.__rms||[]).length");
-            v.prog_settled = await X("return document.getElementById('progress').textContent.trim().slice(0,44)");
-            return v;
-          }
-          (async () => {
-            const drv = spawn(process.env.CHROMEDRIVER || "chromedriver", ["--port=" + PORT], { stdio: ["ignore", "ignore", "inherit"] });
-            const arms = [["v1051", process.argv[2]], ["corrected", process.argv[3]], ["candidate", process.argv[4]]].filter((a) => a[1] && a[1] !== "none");
-            try {
-              await waitFor("driver", async () => { try { await get(BASE + "/status"); return true; } catch (e) { return false; } }, 25000);
-              for (const [arm, dir] of arms) {
-                for (const synthetic of [false, true]) {
-                  let id = null;
-                  try { await launch(dir); id = await extId(); } catch (e) { console.log("STOP " + arm + " " + (synthetic ? "synthetic" : "normal") + " = launch-failed " + String(e.message).slice(0, 120)); try { await close(); } catch (x) {} continue; }
-                  if (!id) { console.log("STOP " + arm + " " + (synthetic ? "synthetic" : "normal") + " = extension-not-loaded"); await close(); continue; }
-                  for (const stopAt of ["pending", "audio"]) {
-                    let v;
-                    try { v = await one(id, synthetic, stopAt); } catch (e) { v = { error: String(e.message).slice(0, 160) }; }
-                    v.arm = arm; v.cond = synthetic ? "synthetic-no-sab" : "normal";
-                    const wk = (x) => { try { const o = JSON.parse(x); return o.created + "/" + o.killed + "/" + (o.created - o.killed); } catch (e) { return "?"; } };
-                    console.log("S " + arm + "|" + v.cond + "|" + stopAt
-                      + "| wk_at_stop=" + wk(v.wk_at_stop) + " 500ms=" + wk(v.wk_500ms) + " settled=" + wk(v.wk_settled)
-                      + "| audio at_stop=" + v.starts_at_stop + "/" + v.rms_at_stop + " settled=" + v.starts_settled + "/" + v.rms_settled
-                      + "| trig=" + String(v.trigger || "").slice(0, 26) + "| prog_settled=" + String(v.prog_settled || "").slice(0, 24)
-                      + (v.error ? "| ERROR " + String(v.error).slice(0, 60) : ""));
-                  }
-                  await close();
-                }
-              }
-            } catch (e) { console.log("STOP fatal = " + String(e.message).slice(0, 200)); }
-            finally { try { if (SID) await close(); } catch (e) {} drv.kill("SIGKILL"); }
-          })();
-          STOP_EOF
-          DOC=/tmp/fx-base.txt timeout 900 node /tmp/chrome-stop.js /tmp/v51 /tmp/fix /tmp/real || echo "RUN FAILED STOP"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: gap-diag-chromium
-          path: /tmp/lc-CHDIAG.json
-          if-no-files-found: warn
+          npm ci --ignore-scripts 2>&1 | tail -2
+          npx --yes @puppeteer/browsers install chrome@stable --path /tmp/cft 2>&1 | tail -1
+          CB=$(find /tmp/cft -type f -name chrome | head -1)
+          echo "E2E_BROWSER=$CB" >> "$GITHUB_ENV"
+          "$CB" --version
+      - name: Build the package and run the existing e2e assertions against it
+        run: |
+          set +e
+          sh scripts/build.sh >/dev/null
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg
+          unzip -q dist/*.zip -d /tmp/pkg
+          cp -a test /tmp/pkg/test
+          ln -s "$GITHUB_WORKSPACE/node_modules" /tmp/pkg/node_modules
+          python3 -c "import base64;open('/tmp/patch-e2e.py','wb').write(base64.b64decode('aW1wb3J0IGlvLCBvcywgcmUsIHN5cwpwID0gc3lzLmFyZ3ZbMV0KcyA9IGlvLm9wZW4ocCwgZW5jb2Rpbmc9InV0Zi04IikucmVhZCgpCm9yaWcgPSBzCgojIDEpIHNjcmVlbnNob3QgZGlyZWN0b3J5OiB0aGUgb25lIGhhcmRjb2RlZCBwYXRoIHRoYXQgb25seSBleGlzdHMgb24gdGhlIGF1dGhvcidzIG1hY2hpbmUKYW5jaG9yID0gJ2NvbnN0IEVYVF9ESVIgPSBwYXRoLnJlc29sdmUoX19kaXJuYW1lLCAiLi4iKTsnCmFzc2VydCBzLmNvdW50KGFuY2hvcikgPT0gMQpzID0gcy5yZXBsYWNlKGFuY2hvciwgYW5jaG9yICsgJ1xuLy8gQmVuY2ggaGFybmVzczogc2NyZWVuc2hvdHMgZ28gdG8gYSB3cml0YWJsZSBkaXJlY3RvcnkgaW5zdGVhZCBvZiAvZG93bmxvYWRzL3JlYWRhbG91ZC5cbmNvbnN0IFNIT1RfRElSID0gcHJvY2Vzcy5lbnYuUkFfRTJFX1NIT1RTIHx8IHBhdGguam9pbihvcy50bXBkaXIoKSwgInJhLWUyZS1zaG90cyIpO1xuZnMubWtkaXJTeW5jKFNIT1RfRElSLCB7IHJlY3Vyc2l2ZTogdHJ1ZSB9KTsnLCAxKQpzID0gcy5yZXBsYWNlKCdwYXRoOiAiL2Rvd25sb2Fkcy9yZWFkYWxvdWQvaHRtbC1sb2FkZWQucG5nIicsICdwYXRoOiBwYXRoLmpvaW4oU0hPVF9ESVIsICJodG1sLWxvYWRlZC5wbmciKScsIDEpCgojIDIpIGJyb3dzZXI6IGtlZXAgdGhlIGF1dGhvcidzIGRlZmF1bHQgd2hlcmUgaXQgZXhpc3RzLCBmYWxsIGJhY2sgdG8gYSBuYW1lIG9uIFBBVEggZWxzZXdoZXJlCm9sZF9jaHJvbWUgPSAnJydjb25zdCBDSFJPTUUgPSBwcm9jZXNzLmVudi5FMkVfQlJPV1NFUiB8fAogIHJlcXVpcmUoIm5vZGU6Y2hpbGRfcHJvY2VzcyIpLmV4ZWNTeW5jKCJscyAtZCAiICsgcmVxdWlyZSgibm9kZTpvcyIpLmhvbWVkaXIoKSArICIvY2hyb21pdW0vbGludXgtKi9jaHJvbWUtbGludXgvY2hyb21lIikudG9TdHJpbmcoKS50cmltKCk7JycnCmFzc2VydCBzLmNvdW50KG9sZF9jaHJvbWUpID09IDEKbmV3X2Nocm9tZSA9ICcnJ2NvbnN0IENIUk9NRSA9IHByb2Nlc3MuZW52LkUyRV9CUk9XU0VSIHx8ICgoKSA9PiB7CiAgdHJ5IHsgcmV0dXJuIHJlcXVpcmUoIm5vZGU6Y2hpbGRfcHJvY2VzcyIpLmV4ZWNTeW5jKCJscyAtZCAiICsgcmVxdWlyZSgibm9kZTpvcyIpLmhvbWVkaXIoKSArICIvY2hyb21pdW0vbGludXgtKi9jaHJvbWUtbGludXgvY2hyb21lIikudG9TdHJpbmcoKS50cmltKCk7IH0KICBjYXRjaCAoZSkgeyByZXR1cm4gImNocm9taXVtIjsgfQp9KSgpOycnJwpzID0gcy5yZXBsYWNlKG9sZF9jaHJvbWUsIG5ld19jaHJvbWUsIDEpCgojIDMpIGNsZWFuIHNodXRkb3duOiBjbG9zZSBpZGxlIGtlZXAtYWxpdmUgc29ja2V0cyBzbyB0aGUgcHJvY2VzcyBjYW4gZXhpdCB3aXRob3V0IC0tdGVzdC1mb3JjZS1leGl0CnMgPSBzLnJlcGxhY2UoIiAgICAgIHRyYWNrZXIuY2xvc2UoKTsiLCAiICAgICAgdHJhY2tlci5jbG9zZUFsbENvbm5lY3Rpb25zICYmIHRyYWNrZXIuY2xvc2VBbGxDb25uZWN0aW9ucygpO1xuICAgICAgdHJhY2tlci5jbG9zZSgpOyIsIDEpCnMgPSBzLnJlcGxhY2UoIiAgICBzZXJ2ZXIuY2xvc2UoKTsiLCAiICAgIHNlcnZlci5jbG9zZUFsbENvbm5lY3Rpb25zICYmIHNlcnZlci5jbG9zZUFsbENvbm5lY3Rpb25zKCk7XG4gICAgc2VydmVyLmNsb3NlKCk7IiwgMSkKCmFzc2VydCBzICE9IG9yaWcKaW8ub3BlbihwLCAidyIsIGVuY29kaW5nPSJ1dGYtOCIpLndyaXRlKHMpCnByaW50KCJwYXRjaGVkICIgKyBwKQo='))"
+          python3 /tmp/patch-e2e.py /tmp/pkg/test/e2e.test.js
+          node --check /tmp/pkg/test/e2e.test.js
+          ( cd /tmp/pkg && RA_E2E_SHOTS=/tmp/shots-pkg timeout 420 node --test --test-reporter=tap test/e2e.test.js > /tmp/e2e-pkg.tap 2>&1 )
+          echo "EXIT=$?"
+          grep -E '^# (tests|pass|fail)|^ *not ok|^ok ' /tmp/e2e-pkg.tap | cut -c1-200
+          true
