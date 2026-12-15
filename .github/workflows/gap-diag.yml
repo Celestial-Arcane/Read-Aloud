@@ -18,6 +18,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
+      - uses: actions/checkout@v4
+        with:
+          ref: gap-bench
+          path: bench
       - name: Identify the tree
         run: |
           set -u
@@ -46,6 +50,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
+      - uses: actions/checkout@v4
+        with:
+          ref: gap-bench
+          path: bench
       - name: The branch's own regression tests
         run: |
           set +e
@@ -86,6 +94,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
+      - uses: actions/checkout@v4
+        with:
+          ref: gap-bench
+          path: bench
       - name: Install Firefox ESR, geckodriver and an audio sink
         run: |
           set -eux
@@ -118,7 +130,7 @@ jobs:
           rm -rf /tmp/real && mkdir -p /tmp/real
           unzip -q dist/*.zip -d /tmp/real
           sha256sum /tmp/real/piper/shim.js /tmp/real/piper/worker.js
-          cp test/bench/probe.js /tmp/real/piper/test-probe.js
+          cp bench/test/bench/probe.js /tmp/real/piper/test-probe.js
           python3 - <<'PROBE'
           p = "/tmp/real/reader/reader.html"
           s = open(p, encoding="utf-8").read()
@@ -128,7 +140,7 @@ jobs:
           open(p, "w", encoding="utf-8").write(s)
           print("probe injected, test harness only")
           PROBE
-          cp test/bench/fixture.txt /tmp/fx-base.txt
+          cp bench/test/bench/fixture.txt /tmp/fx-base.txt
       - name: Patch the bench harness in this run only
         run: |
           set -eu
@@ -164,13 +176,13 @@ jobs:
           print("patched")
           PATCH_EOF
           python3 /tmp/patch-harness.py
-          node --check test/bench/gap-bench.js
+          node --check bench/test/bench/gap-bench.js
       - name: Firefox checks on the package
         run: |
           set -u
           for m in skip tabsw bgplay cycles stopq stopclean; do
             echo "=== mode $m"
-            DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real $m "FX-$m" || echo "RUN FAILED $m"
+            DOC=/tmp/fx-base.txt timeout 300 node bench/test/bench/gap-bench.js /tmp/real $m "FX-$m" || echo "RUN FAILED $m"
           done
       - name: Summarise
         run: |
@@ -228,6 +240,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
+      - uses: actions/checkout@v4
+        with:
+          ref: gap-bench
+          path: bench
       - name: Build the package from the branch and a probe copy
         run: |
           set -eux
@@ -238,7 +254,7 @@ jobs:
           unzip -q dist/*.zip -d /tmp/plain
           unzip -q dist/*.zip -d /tmp/real
           sha256sum /tmp/plain/piper/shim.js /tmp/plain/piper/worker.js
-          cp test/bench/probe.js /tmp/real/piper/test-probe.js
+          cp bench/test/bench/probe.js /tmp/real/piper/test-probe.js
           python3 - <<'PROBE'
           p = "/tmp/real/reader/reader.html"
           s = open(p, encoding="utf-8").read()
@@ -246,7 +262,7 @@ jobs:
           s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
           open(p, "w", encoding="utf-8").write(s)
           PROBE
-          cp test/bench/fixture.txt /tmp/fx-base.txt
+          cp bench/test/bench/fixture.txt /tmp/fx-base.txt
       - name: Chrome for Testing
         run: |
           set -eux
@@ -482,6 +498,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: Celestial-Arcane-patch-1
+      - uses: actions/checkout@v4
+        with:
+          ref: gap-bench
+          path: bench
       - name: Install and Chrome for Testing
         run: |
           set -u
