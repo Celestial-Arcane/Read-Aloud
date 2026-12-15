@@ -286,7 +286,7 @@
   function poolSize() {
     var hc = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 1;
     var single = typeof SharedArrayBuffer === "undefined";
-    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime);
+    var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime && typeof browser.runtime.getBrowserInfo === "function");
     return (single && firefox && hc >= 4) ? POOL_MAX : 1;
   }
   var handleWMsg = function (e) { lastMsg = Date.now(); var m = e.data; if (m.ready) return; if (m.prog) { UI.progress(m.prog); return; } if (m.phase) { UI.phase(m.phase); return; } var cb = wcb[m.id]; delete wcb[m.id]; if (!cb) return; if (m.error) cb.rej(new Error(m.error)); else if (m.loaded) { P.loadInfo = { ms: m.ms, res: m.res }; cb.res(true); } else { P.pf.workerMs = m.ms; cb.res(new Blob([m.ab], { type: "audio/wav" })); } };
