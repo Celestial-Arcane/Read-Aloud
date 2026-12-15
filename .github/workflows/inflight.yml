@@ -1,0 +1,157 @@
+name: inflight
+
+# Bench-only: press Play while the packaged voice is still loading.
+on:
+  push:
+    branches: [gap-bench]
+    paths: ['.github/workflows/inflight.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  inflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [cand, v51]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Install Firefox ESR, geckodriver and an audio sink
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pulseaudio unzip zip xz-utils >/dev/null
+          FF=153.9.0esr
+          curl -fsSL -o /tmp/ff.tar.xz "https://ftp.mozilla.org/pub/firefox/releases/${FF}/linux-x86_64/en-US/firefox-${FF}.tar.xz"
+          tar -xf /tmp/ff.tar.xz -C /tmp
+          /tmp/firefox/firefox --version || true
+          GV=v0.36.0
+          curl -fsSL -o /tmp/gd.tgz "https://github.com/mozilla/geckodriver/releases/download/${GV}/geckodriver-${GV}-linux64.tar.gz"
+          tar -xzf /tmp/gd.tgz -C /tmp
+          chmod +x /tmp/geckodriver
+          echo "FIREFOX=/tmp/firefox/firefox" >> "$GITHUB_ENV"
+          echo "GECKODRIVER=/tmp/geckodriver" >> "$GITHUB_ENV"
+      - name: Start a null audio sink
+        run: |
+          set -u
+          pulseaudio --daemonize=yes --exit-idle-time=-1 || true
+          sleep 2
+          pactl load-module module-null-sink sink_name=rasink || true
+          pactl set-default-sink rasink || true
+      - name: Build the package from the branch, exactly as it ships
+        run: |
+          set -eux
+          sha256sum piper/shim.js piper/worker.js
+          sh scripts/build.sh
+          ls -l dist/*.zip
+          sha256sum dist/*.zip
+          rm -rf /tmp/real && mkdir -p /tmp/real
+          unzip -q dist/*.zip -d /tmp/real
+          sha256sum /tmp/real/piper/shim.js /tmp/real/piper/worker.js
+          RAW=https://raw.githubusercontent.com/Celestial-Arcane/Read-Aloud/gap-bench/test/bench
+          curl -fsSL -o /tmp/probe.js "$RAW/probe.js"
+          curl -fsSL -o /tmp/harness.js "$RAW/gap-bench.js"
+          curl -fsSL -o /tmp/fixture.txt "$RAW/fixture.txt"
+          echo "41d148308b419ae011a75c351bf0e8e5f0c6b34b514f5cf34b7c2ce33332452a  /tmp/probe.js" | sha256sum -c -
+          echo "7c21ae75fa58c01ae83e7c56f9798b7cfe712103c77a5a9c7de8727acac11b12  /tmp/harness.js" | sha256sum -c -
+          echo "ceb1206eb455995882a57bdc8b2a8082dbd283edafcadeb1e78f7b8473ea371d  /tmp/fixture.txt" | sha256sum -c -
+          cp /tmp/probe.js /tmp/real/piper/test-probe.js
+          python3 - <<'PROBE'
+          p = "/tmp/real/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("probe injected, test harness only")
+          PROBE
+          cp /tmp/fixture.txt /tmp/fx-base.txt
+      - name: Second arm, v1.0.51 from the release
+        if: matrix.arm == 'v51'
+        run: |
+          set -eux
+          rm -rf /tmp/v51 && mkdir -p /tmp/v51
+          curl -fsSL -o /tmp/v1051.zip "https://github.com/Celestial-Arcane/Read-Aloud/releases/download/v1.0.51/readaloud-extension-v1.0.51.zip"
+          echo "4588affa9769b4a14c29878e6d5be9a4b315786ab6cdb883b3a9929dd57ad717  /tmp/v1051.zip" | sha256sum -c -
+          unzip -q /tmp/v1051.zip -d /tmp/v51
+          sha256sum /tmp/v51/piper/shim.js
+          python3 - <<'PROBE'
+          import shutil
+          p = "/tmp/v51/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>' + chr(10)
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          shutil.copy("/tmp/probe.js", "/tmp/v51/piper/test-probe.js")
+          print("probe injected v51")
+          PROBE
+      - name: Patch the bench harness in this run only
+        run: |
+          set -eu
+          mkdir -p test/bench && cp /tmp/harness.js test/bench/gap-bench.js
+          cat > /tmp/patch-inflight.py <<'P2'
+          p = "test/bench/gap-bench.js"
+          s = open(p, encoding="utf-8").read()
+          EXTRA = '''
+              } else if (MODE === "inflight") {
+                const delay = Number(process.env.DELAY || 2500);
+                await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+                out.delay_ms = delay;
+                out.note_at_click = String(await note()).slice(0, 80);
+                out.wk_at_click = await wk();
+                out.loaded_flag_at_click = /is loaded/i.test(String(await note()));
+                await sleep(delay);
+                out.note_just_before_click = String(await note()).slice(0, 80);
+                out.wk_just_before_click = await wk();
+                const t0 = Number(await execute("return Math.round(performance.now())"));
+                await click("#play-toggle");
+                let first = null;
+                for (let k = 0; k < 480; k++) { await sleep(250); if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; } }
+                out.first_audio_ms = first != null ? first - t0 : null;
+                out.wk_after_click = await wk();
+                out.progress_after = await prog();
+                await sleep(2500);
+                out.starts_total = await evCount("start");
+                out.note_after = String(await note()).slice(0, 100);
+                out.errors = await execute("return JSON.stringify(window.__errs||[])");
+                out.rejections = await execute("return JSON.stringify(window.__rej||[])");
+          '''
+          i = s.index('    } else if (MODE === "sweep") {')
+          s = s[:i] + EXTRA + s[i:]
+          open(p, "w", encoding="utf-8").write(s)
+          print("patched")
+
+          P2
+          python3 /tmp/patch-inflight.py
+          node --check test/bench/gap-bench.js
+      - name: Press Play while the voice is still loading
+        run: |
+          set -u
+          if [ "${{ matrix.arm }}" = "v51" ]; then DIR=/tmp/v51; else DIR=/tmp/real; fi
+          echo "arm ${{ matrix.arm }} dir $DIR"
+          sha256sum $DIR/piper/shim.js
+          for d in 500 2500 9000; do
+            echo "=== delay $d"
+            DELAY=$d DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js $DIR inflight "IF-${{ matrix.arm }}-$d" || echo "RUN FAILED $d"
+          done
+      - name: Summarise
+        run: |
+          set -u
+          python3 - <<'PY'
+          import glob, json
+          for f in sorted(glob.glob("/tmp/lc-IF-*.json")):
+              d = json.load(open(f))
+              print(json.dumps({k: d.get(k) for k in ("tag","delay_ms","first_audio_ms","loaded_flag_at_click","wk_at_click","wk_after_click","progress_after","starts_total","note_at_click","errors","rejections")}, default=str)[:600])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inflight-${{ matrix.arm }}
+          path: /tmp/lc-IF-*.json
+          if-no-files-found: warn
