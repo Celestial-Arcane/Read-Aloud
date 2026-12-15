@@ -122,7 +122,8 @@ jobs:
           pactl set-default-sink rasink || true
       - name: Build the package from the branch, exactly as it ships
         run: |
-          set -eux
+          set -ux
+          pwd; ls -d bench bench/test bench/test/bench 2>&1; ls bench/test/bench 2>&1 | head -20
           sha256sum piper/shim.js piper/worker.js
           sh scripts/build.sh
           ls -l dist/*.zip
@@ -246,7 +247,8 @@ jobs:
           path: bench
       - name: Build the package from the branch and a probe copy
         run: |
-          set -eux
+          set -ux
+          pwd; ls bench/test/bench 2>&1 | head -20
           sudo apt-get update -qq && sudo apt-get install -y -qq unzip zip >/dev/null
           sh scripts/build.sh
           sha256sum dist/*.zip
