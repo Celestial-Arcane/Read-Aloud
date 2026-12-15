@@ -46,6 +46,53 @@ jobs:
           ls -l dist/*.zip
           sha256sum dist/*.zip
           unzip -p dist/*.zip manifest.json | grep -F '"version": "1.0.52"'
+      - name: Patch the bench harness in this run only
+        run: |
+          set -eu
+          cat > /tmp/patch-e2e.py <<'P2'
+          p = "test/bench/gap-bench.js"
+          s = open(p, encoding="utf-8").read()
+          EXTRA = '''
+              } else if (MODE === "e2e") {
+                await sleep(600);
+                await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
+                const t0 = Number(await execute("return Math.round(performance.now())"));
+                await click("#play-toggle");
+                let first = null;
+                for (let k = 0; k < 240; k++) { await sleep(250); if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; } }
+                out.first_audio_ms = first != null ? first - t0 : null;
+                let done = false, lastProg = "";
+                for (let k = 0; k < 720; k++) {
+                  await sleep(500);
+                  lastProg = await prog();
+                  if (/idle/i.test(lastProg) || /finished/i.test(lastProg)) { done = true; break; }
+                }
+                out.finished = done;
+                out.final_progress = await prog();
+                out.wall_ms = Date.now() - t0;
+                const evs = JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p)}}))"));
+                out.starts = evs.filter(function (e) { return e.ev === "start"; }).length;
+                out.ends = evs.filter(function (e) { return e.ev === "end"; }).length;
+                let sil = 0, longest = 0; const gaps = [];
+                for (let i = 0; i < evs.length; i++) {
+                  if (evs[i].ev !== "end") continue;
+                  for (let j = i + 1; j < evs.length; j++) {
+                    if (evs[j].ev === "start") { const g = evs[j].p - evs[i].p; gaps.push(g); sil += g; if (g > longest) longest = g; break; }
+                  }
+                }
+                out.silence_total_ms = Math.round(sil);
+                out.longest_pause_ms = Math.round(longest);
+                out.gaps_ms = gaps;
+                out.errors = await execute("return JSON.stringify(window.__errs||[])");
+          '''
+          i = s.index('    } else if (MODE === "sweep") {')
+          s = s[:i] + EXTRA + s[i:]
+          open(p, "w", encoding="utf-8").write(s)
+          print("patched")
+
+          P2
+          python3 /tmp/patch-e2e.py
+          node --check test/bench/gap-bench.js
       - name: Unit suite and e2e assertions
         run: |
           set -u
@@ -76,19 +123,18 @@ jobs:
           PROBE
           mkdir -p test/bench && cp /tmp/harness.js test/bench/gap-bench.js
           cp /tmp/fixture.txt /tmp/fx-base.txt
-          for m in stop stopq; do
+          for m in e2e stopq; do
             echo "=== mode $m"
-            DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real $m "LF-$m" || echo "RUN FAILED $m"
+            DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js /tmp/real $m "LF-$m" || echo "RUN FAILED $m"
           done
       - name: Summarise
         run: |
           set -u
           python3 - <<'PY'
           import glob, json
-          keys = ("tag","first_audio_ms","progress_before_stop","starts_before_stop","stop_click","starts_after_stop","rms_after_stop","wk_after_stop","wk_settled","progress_after_stop","final_progress","finished","errors")
           for f in sorted(glob.glob("/tmp/lc-LF-*.json")):
               d = json.load(open(f))
-              print(json.dumps({k: d.get(k) for k in keys}, default=str)[:700])
+              print("FULL " + json.dumps(d, default=str)[:1800])
           PY
       - uses: actions/upload-artifact@v4
         if: always()
