@@ -2608,7 +2608,8 @@
           var persist = persistFresh(dir, jres, mres, jfile, file, jb, mb);
           return persist.then(function() {
           j.wasm.wasmPaths = base;
-          j.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, (navigator.hardwareConcurrency || 2)) : 1; /* scratch d54: force 2 threads on a 1 vCPU host, configuration feasibility only */
+          /* Firefox gives an extension page no cross-origin isolation, so there is no SharedArrayBuffer and the engine runs one thread there whatever this asks for; Chromium does give an extension page cross-origin isolation and SharedArrayBuffer (measured on the reader page: crossOriginIsolated true, typeof SharedArrayBuffer "function"), so it asks for up to four threads there, capped by cores. The test is SharedArrayBuffer because that is what the thread count gates on. The same rule is set in third-party/SOURCE/piper-bundle-build/v2/went.js. */
+          j.wasm.numThreads = typeof SharedArrayBuffer === "undefined" ? 1 : Math.min(4, (navigator.hardwareConcurrency || 2));
           j.wasm.proxy = false;
           return xa.create(mb, { executionProviders: ["wasm"] }).catch(function(e) {
             return removeStored(dir, file).then(function() { return removeStored(dir, jfile); /* no orphaned half of a pair */ }).then(function() {
