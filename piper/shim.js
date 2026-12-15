@@ -274,14 +274,16 @@
     return { wait: wait, stored: storedOk, notStored: notStored, progress: progress, phase: phase, ready: ready, fail: fail, cancel: cancel, init: init, disposeIfPiperUnused: function () { if (worker) disposeAll(); window.__shimClearDone(); }, setName: function (n) { curName = n; } };
   })();
 
-  /* A pool of workers, only where it has been measured: Firefox, single-threaded engine, four
-     cores or more. An extension page without SharedArrayBuffer runs the engine on one thread,
-     so a second worker is what removes the long wait before a long sentence while a short one
-     plays. Where SharedArrayBuffer exists the engine already uses several WASM threads and a
-     second worker would oversubscribe the cores, so the pool stays at one there. Chromium has
-     no shared memory either, but playback and Stop have never been measured in it, so it keeps
-     the single worker it had in 1.0.51 until someone does. The browser is detected by its
-     namespace, not by a user-agent string. */
+  /* A pool of workers, only where it has been measured: Firefox, four cores or more.
+     Firefox does not give an extension page SharedArrayBuffer, so the engine runs on one thread
+     and a second worker is what removes the long wait before a long sentence while a short one
+     plays. Chromium does give an extension page cross-origin isolation and SharedArrayBuffer
+     (measured: crossOriginIsolated true, typeof SharedArrayBuffer "function" on the reader page),
+     so the engine already uses several WASM threads there and a second worker would oversubscribe
+     the cores; Chromium also has its own measured playback, Stop and reload results and stays at
+     one worker. The condition tests SharedArrayBuffer rather than crossOriginIsolated because
+     SharedArrayBuffer is what the engine's thread count actually gates on. Firefox is identified
+     by its own API, runtime.getBrowserInfo, not by a user-agent string. */
   var POOL_MAX = 2, pool = [], poolRR = 0;
   function poolSize() {
     var hc = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 1;
@@ -289,18 +291,35 @@
     var firefox = typeof browser !== "undefined" && !!(browser && browser.runtime && typeof browser.runtime.getBrowserInfo === "function");
     return (single && firefox && hc >= 4) ? POOL_MAX : 1;
   }
-  var handleWMsg = function (e) { lastMsg = Date.now(); var m = e.data; if (m.ready) return; if (m.prog) { UI.progress(m.prog); return; } if (m.phase) { UI.phase(m.phase); return; } var cb = wcb[m.id]; delete wcb[m.id]; if (!cb) return; if (m.error) cb.rej(new Error(m.error)); else if (m.loaded) { P.loadInfo = { ms: m.ms, res: m.res }; cb.res(true); } else { P.pf.workerMs = m.ms; cb.res(new Blob([m.ab], { type: "audio/wav" })); } };
-  var handleWErr = function (e) { P.workerError = String(e.message || e); console.log('WERR ' + e.message + ' | ' + e.filename + ':' + e.lineno + ':' + e.colno); var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("worker error: " + (e.message || "unknown"))); }); UI.fail("The Piper worker stopped (" + (e.message || "unknown error") + ")."); };
+  var msgAt = {};
+  var handleWMsg = function (e) { var m = e.data; if (m && m.id) msgAt[m.id] = Date.now(); lastMsg = Date.now(); if (m.ready) return; if (m.prog) { UI.progress(m.prog); return; } if (m.phase) { UI.phase(m.phase); return; } var cb = wcb[m.id]; delete wcb[m.id]; if (!cb) return; if (m.error) cb.rej(new Error(m.error)); else if (m.loaded) { P.loadInfo = { ms: m.ms, res: m.res }; cb.res(true); } else { P.pf.workerMs = m.ms; cb.res(new Blob([m.ab], { type: "audio/wav" })); } };
+  /* A worker that dies takes only its own jobs with it, and leaves the pool: the other worker keeps
+     producing, and the next job builds a fresh worker instead of posting into a dead one. */
+  var handleWErr = function (e, w) {
+    P.workerError = String(e.message || e);
+    console.log('WERR ' + e.message + ' | ' + e.filename + ':' + e.lineno + ':' + e.colno);
+    var ids = (w && w.__jobs) ? w.__jobs.slice() : Object.keys(wcb);
+    ids.forEach(function (k) { var cb = wcb[k]; delete wcb[k]; delete msgAt[k]; if (cb) cb.rej(new Error("worker error: " + (e.message || "unknown"))); });
+    if (w) { try { w.terminate(); } catch (x) {} var i = pool.indexOf(w); if (i >= 0) pool.splice(i, 1); if (worker === w) worker = null; if (w.__jobs) w.__jobs.length = 0; }
+    UI.fail("The Piper worker stopped (" + (e.message || "unknown error") + ").");
+  };
   function makeWorker() {
     P.workerError = null;
     var w = new Worker(ROOT + "worker.js");
+    w.__jobs = [];
     w.onmessage = handleWMsg;
-    w.onerror = handleWErr;
+    w.onerror = function (e) { handleWErr(e, w); };
     return w;
   }
+  /* worker.js has no queue of its own, so a second job posted to a worker that is still synthesising
+     waits behind the first. Hand the job to an idle worker when there is one, and only fall back to
+     round robin when every worker is busy. */
   function getWorker() {
     if (pool.length < poolSize()) { var w = makeWorker(); pool.push(w); worker = w; return w; }
-    var next = pool[poolRR++ % pool.length]; worker = next; return next;
+    var idle = null;
+    for (var i = 0; i < pool.length; i++) { if (!(pool[i].__jobs && pool[i].__jobs.length)) { idle = pool[i]; break; } }
+    var next = idle || pool[poolRR++ % pool.length];
+    worker = next; return next;
   }
   function killPool() {
     for (var i = 0; i < pool.length; i++) { try { pool[i].terminate(); } catch (e) {} }
@@ -308,16 +327,33 @@
   }
   function wpredict(id, text, loadOnly) {
     var __w = getWorker();
-    return new Promise(function (res, rej) { var k = ++wid; wcb[k] = { res: res, rej: rej }; lastMsg = Date.now(); var lim = (loadOnly ? 30000 : 30000 + 120 * String(text || "").length), t = setInterval(function () { if (!wcb[k]) { clearInterval(t); return; } if (Date.now() - lastMsg > lim) { clearInterval(t); var c = wcb[k]; delete wcb[k]; c.rej(new Error(loadOnly ? "the download stopped, no data received" : "the voice engine stopped responding")); } }, 250); __w.postMessage({ id: k, voiceId: id, text: text, type: loadOnly ? "load" : "predict", dl: !!(loadOnly && allow[id]) }); /* network fetch only when the user pressed Download */ }).then(function (r) { if (loadOnly) return r; UI.ready(); return r; });
+    return new Promise(function (res, rej) {
+      var k = ++wid; lastMsg = Date.now(); msgAt[k] = Date.now();
+      if (__w.__jobs) __w.__jobs.push(k);
+      var settle = function (fn) { return function (v) { if (__w.__jobs) { var j = __w.__jobs.indexOf(k); if (j >= 0) __w.__jobs.splice(j, 1); } return fn(v); }; };
+      wcb[k] = { res: settle(res), rej: settle(rej) };
+      var lim = (loadOnly ? 30000 : 30000 + 120 * String(text || "").length);
+      /* The watchdog is per job: only this job's own worker traffic refreshes it, so one silent
+         worker still trips its timeout while the other worker keeps talking. */
+      var t = setInterval(function () {
+        if (!wcb[k]) { clearInterval(t); return; }
+        if (Date.now() - (msgAt[k] || 0) > lim) {
+          clearInterval(t); var c = wcb[k]; delete wcb[k]; delete msgAt[k];
+          if (__w.__jobs) { var j = __w.__jobs.indexOf(k); if (j >= 0) __w.__jobs.splice(j, 1); }
+          c.rej(new Error(loadOnly ? "the download stopped, no data received" : "the voice engine stopped responding"));
+        }
+      }, 250);
+      __w.postMessage({ id: k, voiceId: id, text: text, type: loadOnly ? "load" : "predict", dl: !!(loadOnly && allow[id]) }); /* network fetch only when the user pressed Download */
+    }).then(function (r) { if (loadOnly) return r; UI.ready(); return r; });
   }
   function wload(id) { return wpredict(id, "", true); }
   /* Latest-wins scheduler: at most one running synthesis plus the jobs still wanted (speak + one prefetch). Cancel drops every waiting job at once. */
-  var waiting = [], running = 0, epoch = 0, runJob = null, lastVoice = null;
+  var waiting = [], running = 0, epoch = 0, runJob = null, lastVoice = null, inflight = [];
   function pump() {
     if (running >= poolSize() || !waiting.length) return;
     var idx = waiting.findIndex(function (j) { return !j.prefetch; }); if (idx < 0) idx = 0;
-    var job = waiting.splice(idx, 1)[0]; running++; runJob = job; var myEpoch = epoch; P.pf.ran = (P.pf.ran || 0) + 1;
-    gateId(job.id).then(function () { if (myEpoch !== epoch) throw new Error("stale"); return wpredict(job.id, job.text); }).then(function (r) { okIds[job.id] = 1; return r; }).then(function (r) { if (myEpoch !== epoch) throw new Error("stale"); doneAdd(job.key, r, job.parentKey); return r; }).then(function (r) { (job.extra || []).forEach(function (x) { x.res(r); }); return job.res(r); }, function (e) { if (!(e && e.message === "stale")) delete okIds[job.id]; (job.extra || []).forEach(function (x) { x.rej(e); }); job.rej(e); }).then(function () { if (myEpoch === epoch) { running = Math.max(0, running - 1); runJob = null; pump(); } }, function () { if (myEpoch === epoch) { running = Math.max(0, running - 1); runJob = null; pump(); } });
+    var job = waiting.splice(idx, 1)[0]; running++; runJob = job; inflight.push(job); var myEpoch = epoch; P.pf.ran = (P.pf.ran || 0) + 1;
+    gateId(job.id).then(function () { if (myEpoch !== epoch) throw new Error("stale"); return wpredict(job.id, job.text); }).then(function (r) { okIds[job.id] = 1; return r; }).then(function (r) { if (myEpoch !== epoch) throw new Error("stale"); doneAdd(job.key, r, job.parentKey); return r; }).then(function (r) { (job.extra || []).forEach(function (x) { x.res(r); }); return job.res(r); }, function (e) { if (!(e && e.message === "stale")) delete okIds[job.id]; (job.extra || []).forEach(function (x) { x.rej(e); }); job.rej(e); }).then(function () { var i = inflight.indexOf(job); if (i >= 0) inflight.splice(i, 1); if (myEpoch === epoch) { running = Math.max(0, running - 1); runJob = null; pump(); } }, function () { var i = inflight.indexOf(job); if (i >= 0) inflight.splice(i, 1); if (myEpoch === epoch) { running = Math.max(0, running - 1); runJob = null; pump(); } });
   }
   function run(id, text, isPrefetch, holder) {
     return new Promise(function (res, rej) {
@@ -327,8 +363,8 @@
     });
   }
   /* Prototype (lean57): true abort. A synthesis already running in the worker cannot be interrupted, so cancel terminates the worker; the next job starts a new one and reloads the stored model. */
-  window.__shimAbort = function () { epoch++; running = 0; runJob = null; };
-  function abortRunning() { if (!running) return; epoch++; running = 0; runJob = null; killPool(); var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); sessions = {}; P.pf.aborted = (P.pf.aborted || 0) + 1; ev("abort-running"); }
+  window.__shimAbort = function () { epoch++; running = 0; runJob = null; inflight.length = 0; };
+  function abortRunning() { if (!running) return; epoch++; running = 0; runJob = null; inflight.length = 0; killPool(); var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); sessions = {}; P.pf.aborted = (P.pf.aborted || 0) + 1; ev("abort-running"); }
   function killPending() { var w = waiting; waiting = []; w.forEach(function (j) { j.rej(new Error("stale")); }); P.pf.skipped = (P.pf.skipped || 0) + w.length; }
   /* A release has to be a clean stop, not a silent one: the same teardown cancel performs, so a
      sentence paused at the moment of release leaves no live source, no half-open buffer source and
@@ -367,7 +403,10 @@
     pool.forEach(function (e) { var j = e.job && e.job.job, w = j ? waiting.indexOf(j) : -1; if (w >= 0) { waiting.splice(w, 1); j.rej(new Error("stale")); P.pf.dropped = (P.pf.dropped || 0) + 1; } });
     var rest = waiting.filter(function (j) { return keepers.indexOf(j) < 0; }); rest.forEach(function (j) { waiting.splice(waiting.indexOf(j), 1); j.rej(new Error("stale")); P.pf.skipped = (P.pf.skipped || 0) + 1; });
     if (running && (!runKept || !targetIn && !(runJob && texts[0] && runJob.key === itemKey(id,texts[0])))) {
-      var rj = runJob; abortRunning(); kept = kept.filter(function (e) { return !(e.job && e.job.job === rj); });
+      /* Two jobs can be in flight now, so the keep decision drops every one of them, not just the last
+         started one: a kept entry for a job that was aborted would be a sentence the reader has left. */
+      var live = inflight.slice(); if (runJob && live.indexOf(runJob) < 0) live.push(runJob);
+      abortRunning(); kept = kept.filter(function (e) { return !(e.job && live.indexOf(e.job.job) >= 0); });
     }
     cache = kept; P.pf.keptOnNav = (P.pf.keptOnNav || 0) + kept.length;
     if (targetDone && !running && waiting.length) pump(); /* target is served from the store: kept waiting jobs need not wait for a later request */
@@ -412,7 +451,7 @@
     prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,
     __dbg: { cacheKeys: function () { return cache.map(function (e) { return e.key; }); }, waiting: function () { return waiting.map(function (j) { return { text: j.text, prefetch: j.prefetch }; }); }, running: function () { return running; }, done: function () { return { parents: Array.from(new Set(Array.from(done.keys()).map(parentKey))).length, keys: Array.from(done.keys()), bytes: doneBytes, maxEntries: DONE_MAX, maxBytes: DONE_BYTES }; }, P: P },
     /* A packaged voice (bundled build) counts as stored: the first-use recommendation auto-selects it instead of offering a download that no longer exists. */ piperStored: function (v) { return v && v.piperId ? (isPackaged(v.piperId) ? Promise.resolve(true) : UI.stored(v.piperId)) : Promise.resolve(false); },
-    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; killPending(); abortRunning(); killPool(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") quiet(ctx.resume()); ev("cancel"); },
+    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; var live = running > 0 || Object.keys(wcb).length > 0; killPending(); abortRunning(); if (live) killPool(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") quiet(ctx.resume()); ev("cancel"); },
     /* Live rate for the current Piper sentence: only the playback speed of the source changes (the audio and the cache are rate-independent). Returns false when there is no current Piper utterance or playback is paused, so the engine falls back to its existing restart. */
     setLiveRate: function (rate) { if (!cur || paused || !cur.u || !cur.u.voice || !cur.u.voice.piperId) return false; var r = Number(rate); if (!(r > 0)) return false; cur.u.rate = r; if (cur.src) { try { cur.src.playbackRate.value = r; } catch (e) { return false; } } P.pf.liveRate = (P.pf.liveRate || 0) + 1; return true; },
     pause: function () { native.pause(); if (cur) { paused = true; if (ctx) quiet(ctx.suspend()); ev("pause"); } },
