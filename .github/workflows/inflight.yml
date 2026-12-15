@@ -103,22 +103,38 @@ jobs:
                 const delay = Number(process.env.DELAY || 2500);
                 await execute("window.__ev=[]; window.__errs=[]; window.__rms=[]; return 1");
                 out.delay_ms = delay;
-                out.note_at_click = String(await note()).slice(0, 80);
-                out.wk_at_click = await wk();
-                out.loaded_flag_at_click = /is loaded/i.test(String(await note()));
-                await sleep(delay);
-                out.note_just_before_click = String(await note()).slice(0, 80);
-                out.wk_just_before_click = await wk();
+                if (delay < 0) {
+                  for (let k = 0; k < 160; k++) { await sleep(250); if (/is loaded/i.test(String(await note()))) break; }
+                  out.waited_for_loaded = true;
+                } else {
+                  await sleep(delay);
+                }
+                out.note_before_click = String(await note()).slice(0, 80);
+                out.loaded_at_click = /is loaded/i.test(String(await note()));
+                out.wk_before_click = await wk();
                 const t0 = Number(await execute("return Math.round(performance.now())"));
                 await click("#play-toggle");
                 let first = null;
                 for (let k = 0; k < 480; k++) { await sleep(250); if ((await evCount("start")) > 0) { first = Number(await execute("var e=(window.__ev||[]).filter(function(x){return x.ev==='start'})[0]; return e?Math.round(e.p):null")); break; } }
                 out.first_audio_ms = first != null ? first - t0 : null;
                 out.wk_after_click = await wk();
+                for (let k = 0; k < 240; k++) { await sleep(250); if ((await evCount("start")) >= 4) break; }
+                await sleep(1500);
+                const evs = JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p)}}))"));
+                out.starts = evs.filter(function (e) { return e.ev === "start"; }).length;
+                out.ends = evs.filter(function (e) { return e.ev === "end"; }).length;
+                let sil = 0, longest = 0; const gaps = [];
+                for (let i = 0; i < evs.length; i++) {
+                  if (evs[i].ev !== "end") continue;
+                  for (let j = i + 1; j < evs.length; j++) {
+                    if (evs[j].ev === "start") { const g = evs[j].p - evs[i].p; gaps.push(g); sil += g; if (g > longest) longest = g; break; }
+                  }
+                }
+                out.silence_total_ms = Math.round(sil);
+                out.longest_pause_ms = Math.round(longest);
+                out.steady_silence_ms = Math.round(gaps.slice(1).reduce(function (a, b) { return a + b; }, 0));
+                out.gaps_ms = gaps;
                 out.progress_after = await prog();
-                await sleep(2500);
-                out.starts_total = await evCount("start");
-                out.note_after = String(await note()).slice(0, 100);
                 out.errors = await execute("return JSON.stringify(window.__errs||[])");
                 out.rejections = await execute("return JSON.stringify(window.__rej||[])");
           '''
@@ -136,7 +152,7 @@ jobs:
           if [ "${{ matrix.arm }}" = "v51" ]; then DIR=/tmp/v51; else DIR=/tmp/real; fi
           echo "arm ${{ matrix.arm }} dir $DIR"
           sha256sum $DIR/piper/shim.js
-          for d in 500 2500 9000; do
+          for d in 500 2500 9000 -1; do
             echo "=== delay $d"
             DELAY=$d DOC=/tmp/fx-base.txt timeout 400 node test/bench/gap-bench.js $DIR inflight "IF-${{ matrix.arm }}-$d" || echo "RUN FAILED $d"
           done
@@ -147,7 +163,7 @@ jobs:
           import glob, json
           for f in sorted(glob.glob("/tmp/lc-IF-*.json")):
               d = json.load(open(f))
-              print(json.dumps({k: d.get(k) for k in ("tag","delay_ms","first_audio_ms","loaded_flag_at_click","wk_at_click","wk_after_click","progress_after","starts_total","note_at_click","errors","rejections")}, default=str)[:600])
+              print(json.dumps({k: d.get(k) for k in ("tag","delay_ms","loaded_at_click","waited_for_loaded","first_audio_ms","wk_before_click","wk_after_click","starts","ends","silence_total_ms","steady_silence_ms","longest_pause_ms","gaps_ms","progress_after","errors","rejections")}, default=str)[:900])
           PY
       - uses: actions/upload-artifact@v4
         if: always()
