@@ -11,6 +11,111 @@ permissions:
   contents: read
 
 jobs:
+  firstaudio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Chrome for Testing
+        run: |
+          set -eux
+          sudo apt-get update -qq && sudo apt-get install -y -qq zip unzip >/dev/null
+          npx --yes @puppeteer/browsers install chrome@stable --path /tmp/cft 2>&1 | tail -1
+          npx --yes @puppeteer/browsers install chromedriver@stable --path /tmp/cft 2>&1 | tail -1
+          CB=$(find /tmp/cft -type f -name chrome | head -1); CD=$(find /tmp/cft -type f -name chromedriver | head -1)
+          echo "CHROME_BIN=$CB" >> "$GITHUB_ENV"; echo "CHROMEDRIVER=$CD" >> "$GITHUB_ENV"
+          "$CB" --version
+      - name: Both packages
+        run: |
+          set -eux
+          sh scripts/build.sh >/dev/null
+          rm -rf /tmp/cand /tmp/v51 && mkdir -p /tmp/cand /tmp/v51
+          unzip -q dist/*.zip -d /tmp/cand
+          curl -fsSL -o /tmp/v1051.zip "https://github.com/Celestial-Arcane/Read-Aloud/releases/download/v1.0.51/readaloud-extension-v1.0.51.zip"
+          echo "4588affa9769b4a14c29878e6d5be9a4b315786ab6cdb883b3a9929dd57ad717  /tmp/v1051.zip" | sha256sum -c -
+          unzip -q /tmp/v1051.zip -d /tmp/v51
+          curl -fsSL -o /tmp/fx-base.txt https://raw.githubusercontent.com/Celestial-Arcane/Read-Aloud/gap-bench/test/bench/fixture.txt
+          sha256sum /tmp/cand/piper/shim.js /tmp/v51/piper/shim.js
+      - name: First audio, three Play cycles each, same document and settings
+        run: |
+          set +e
+          cat > /tmp/chrome-firstaudio.js <<'FA_EOF'
+          "use strict";
+          const { spawn } = require("node:child_process");
+          const DOC = process.env.DOC || "/tmp/fx-base.txt";
+          const CYCLES = Number(process.env.CYCLES || 3);
+          const PORT = 9573, BASE = "http://127.0.0.1:" + PORT;
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          async function req(m, u, b) { const r = await fetch(u, { method: m, headers: { "content-type": "application/json" }, body: b ? JSON.stringify(b) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(m + " " + u.replace(BASE, "") + " " + r.status + " " + JSON.stringify(j).slice(0, 160)); return j; }
+          const get = (u) => req("GET", u), post = (u, b) => req("POST", u, b || {});
+          let SID = null;
+          const X = async (s) => (await post(BASE + "/session/" + SID + "/execute/sync", { script: s, args: [] })).value;
+          const waitFor = async (d, fn, ms) => { const e = Date.now() + ms; while (Date.now() < e) { const v = await fn(); if (v) return v; await sleep(100); } return null; };
+          async function launch(dir) {
+            const co = { args: ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--user-data-dir=/tmp/cfa-" + Math.random().toString(36).slice(2), "--load-extension=" + dir, "--disable-features=DisableLoadExtensionCommandLineSwitch", "--autoplay-policy=no-user-gesture-required", "--no-first-run"], excludeSwitches: ["disable-extensions"] };
+            if (process.env.CHROME_BIN) co.binary = process.env.CHROME_BIN;
+            const s = await post(BASE + "/session", { capabilities: { alwaysMatch: { browserName: "chrome", "goog:chromeOptions": co } } });
+            SID = s.value.sessionId;
+          }
+          async function close() { try { await req("DELETE", BASE + "/session/" + SID); } catch (e) {} SID = null; }
+          async function extId() {
+            await post(BASE + "/session/" + SID + "/url", { url: "chrome://extensions-internals/" });
+            await sleep(1800);
+            const t = await X("return document.body?document.body.innerText:''");
+            try { const e = JSON.parse(t).find((x) => /ReadAloud/.test(x.name)); if (e) return e.id; } catch (x) {}
+            const i = t.indexOf('"name": "ReadAloud'); if (i < 0) return null;
+            const m = [...t.slice(0, i).matchAll(/"id": "([a-p]{32})"/g)].pop(); return m ? m[1] : null;
+          }
+          (async () => {
+            const drv = spawn(process.env.CHROMEDRIVER || "chromedriver", ["--port=" + PORT], { stdio: ["ignore", "ignore", "inherit"] });
+            try {
+              await waitFor("driver", async () => { try { await get(BASE + "/status"); return true; } catch (e) { return false; } }, 25000);
+              for (const [name, dir] of [["v1051", process.argv[2]], ["candidate", process.argv[3]]]) {
+                const v = { name, cycles: [] };
+                try {
+                  await launch(dir);
+                  v.id = await extId();
+                  if (!v.id) { console.log("FA " + name + " = extension not loaded"); await close(); continue; }
+                  await post(BASE + "/session/" + SID + "/url", { url: "chrome-extension://" + v.id + "/reader/reader.html?pmode=play" });
+                  await waitFor("ready", async () => (await X("return document.readyState")) === "complete", 30000);
+                  await sleep(1200);
+                  await waitFor("voices", async () => { const n = await X("return window.speechSynthesis?speechSynthesis.getVoices().length:0"); return n || null; }, 30000);
+                  const el = async (css) => (await post(BASE + "/session/" + SID + "/element", { using: "css selector", value: css })).value["element-6066-11e4-a52e-4f735466cecf"];
+                  const i = await el("#file-input");
+                  await post(BASE + "/session/" + SID + "/element/" + i + "/value", { text: DOC });
+                  await waitFor("loaded", async () => /^Loaded/.test(await X("return document.getElementById('progress').textContent")), 40000);
+                  await X("var l=document.getElementById('language'); l.value='en'; l.dispatchEvent(new Event('change')); return 1");
+                  await sleep(1200);
+                  v.voice = await X("var s=document.getElementById('voice'); var i=[...s.options].findIndex(function(o){return /^Piper LJSpeech/.test(o.textContent.trim())}); if(i<0) return 'no-match'; s.selectedIndex=i; s.dispatchEvent(new Event('change')); return s.options[i].textContent.trim()");
+                  await X("var n=document.getElementById('piper-note'); var b=n?[...n.querySelectorAll('button')].filter(function(x){return /Download now/i.test(x.textContent)})[0]:null; if(b) b.click(); return 1");
+                  for (let k = 0; k < 250; k++) { await sleep(400); if (/is loaded/i.test(await X("return (document.getElementById('piper-note')||{textContent:''}).textContent"))) break; }
+                  v.note = await X("return /is loaded/i.test((document.getElementById('piper-note')||{textContent:''}).textContent)");
+                  await X("window.__ev=[];window.__rms=[];try{var a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(){window.__ev.push({p:performance.now()});return a.apply(this,arguments);};}catch(e){}return 1");
+                  for (let c = 0; c < CYCLES; c++) {
+                    const t0 = Number(await X("return Math.round(performance.now())"));
+                    const ev0 = Number(await X("return (window.__ev||[]).length"));
+                    await post(BASE + "/session/" + SID + "/element/" + (await el("#play-toggle")) + "/click", {});
+                    const hit = await waitFor("start", async () => ((await X("return (window.__ev||[]).length")) > ev0), 60000);
+                    const t1 = hit ? Number(await X("return (window.__ev||[]).length > " + ev0 + " ? Math.round(window.__ev[window.__ev.length-1].p) : -1")) : -1;
+                    v.cycles.push({ cycle: c + 1, first_audio_ms: hit ? t1 - t0 : null });
+                    await sleep(1500);
+                    await X("document.getElementById('stop').click(); return 1");
+                    await sleep(2500);
+                    v["wk_after_stop_" + (c + 1)] = await X("return JSON.stringify(window.__wk||null)");
+                  }
+                } catch (e) { v.error = String(e.message).slice(0, 160); }
+                console.log("FA " + name + " = " + JSON.stringify(v));
+                try { if (SID) await close(); } catch (e) {}
+              }
+            } catch (e) { console.log("FA fatal = " + String(e.message).slice(0, 160)); }
+            finally { try { if (SID) await close(); } catch (e) {} drv.kill("SIGKILL"); }
+          })();
+          FA_EOF
+          DOC=/tmp/fx-base.txt CYCLES=3 timeout 600 node /tmp/chrome-firstaudio.js /tmp/v51 /tmp/cand
+          echo "EXIT=$?"
+          true
   zip:
     runs-on: ubuntu-latest
     timeout-minutes: 15
