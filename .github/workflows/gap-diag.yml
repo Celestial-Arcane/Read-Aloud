@@ -105,6 +105,22 @@ jobs:
                     await sleep(2500);
                     v["wk_after_stop_" + (c + 1)] = await X("return JSON.stringify(window.__wk||null)");
                   }
+                  // reload and replay: the same measurement after a fresh page load
+                  await X("location.reload(); return 1");
+                  await sleep(1500);
+                  await waitFor("ready2", async () => { try { return (await X("return document.readyState")) === "complete"; } catch (e) { return false; } }, 30000);
+                  await sleep(1500);
+                  const i2 = await el("#file-input");
+                  await post(BASE + "/session/" + SID + "/element/" + i2 + "/value", { text: DOC });
+                  await waitFor("loaded2", async () => /^Loaded/.test(await X("return document.getElementById('progress').textContent")), 40000);
+                  await X("window.__ev=[]; try{var a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(){window.__ev.push({p:performance.now()});return a.apply(this,arguments);};}catch(e){} return 1");
+                  const r0 = Number(await X("return Math.round(performance.now())"));
+                  const rev0 = Number(await X("return (window.__ev||[]).length"));
+                  await post(BASE + "/session/" + SID + "/element/" + (await el("#play-toggle")) + "/click", {});
+                  const rhit = await waitFor("start2", async () => ((await X("return (window.__ev||[]).length")) > rev0), 60000);
+                  const r1 = rhit ? Number(await X("return Math.round(window.__ev[window.__ev.length-1].p)")) : -1;
+                  v.reload_replay_ms = rhit ? r1 - r0 : null;
+                  v.wk_after_reload_play = await X("return JSON.stringify(window.__wk||null)");
                 } catch (e) { v.error = String(e.message).slice(0, 160); }
                 console.log("FA " + name + " = " + JSON.stringify(v));
                 try { if (SID) await close(); } catch (e) {}
