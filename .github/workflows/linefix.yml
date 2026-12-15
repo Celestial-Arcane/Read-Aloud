@@ -1,0 +1,98 @@
+name: linefix
+
+# Bench-only checks for the v1.0.52 line fix. Nothing here ships.
+on:
+  push:
+    branches: [gap-bench]
+    paths: ['.github/workflows/linefix.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  linefix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release-1.0.52
+      - name: Install Firefox ESR, geckodriver and an audio sink
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pulseaudio unzip zip xz-utils >/dev/null
+          FF=153.9.0esr
+          curl -fsSL -o /tmp/ff.tar.xz "https://ftp.mozilla.org/pub/firefox/releases/${FF}/linux-x86_64/en-US/firefox-${FF}.tar.xz"
+          tar -xf /tmp/ff.tar.xz -C /tmp
+          GV=v0.36.0
+          curl -fsSL -o /tmp/gd.tgz "https://github.com/mozilla/geckodriver/releases/download/${GV}/geckodriver-${GV}-linux64.tar.gz"
+          tar -xzf /tmp/gd.tgz -C /tmp
+          chmod +x /tmp/geckodriver
+          echo "FIREFOX=/tmp/firefox/firefox" >> "$GITHUB_ENV"
+          echo "GECKODRIVER=/tmp/geckodriver" >> "$GITHUB_ENV"
+      - name: Start a null audio sink
+        run: |
+          set -u
+          pulseaudio --daemonize=yes --exit-idle-time=-1 || true
+          sleep 2
+          pactl load-module module-null-sink sink_name=rasink || true
+          pactl set-default-sink rasink || true
+      - name: Build, hash and check the package
+        run: |
+          set -eux
+          sha256sum piper/worker.js piper/shim.js third-party/SOURCE/piper-bundle-build/v2/went.js manifest.json
+          sh scripts/build.sh
+          ls -l dist/*.zip
+          sha256sum dist/*.zip
+          unzip -p dist/*.zip manifest.json | grep -F '"version": "1.0.52"'
+      - name: Unit suite and e2e assertions
+        run: |
+          set -u
+          npm ci --no-audit --no-fund >/tmp/npmci.log 2>&1 || { tail -20 /tmp/npmci.log; exit 1; }
+          npm test 2>&1 | tail -12
+          echo "=== e2e"
+          npm run test:e2e 2>&1 | tail -30
+      - name: Firefox end to end on the built package
+        run: |
+          set -u
+          rm -rf /tmp/real && mkdir -p /tmp/real && unzip -q dist/*.zip -d /tmp/real
+          RAW=https://raw.githubusercontent.com/Celestial-Arcane/Read-Aloud/gap-bench/test/bench
+          curl -fsSL -o /tmp/probe.js "$RAW/probe.js"
+          curl -fsSL -o /tmp/harness.js "$RAW/gap-bench.js"
+          curl -fsSL -o /tmp/fixture.txt "$RAW/fixture.txt"
+          echo "41d148308b419ae011a75c351bf0e8e5f0c6b34b514f5cf34b7c2ce33332452a  /tmp/probe.js" | sha256sum -c -
+          echo "7c21ae75fa58c01ae83e7c56f9798b7cfe712103c77a5a9c7de8727acac11b12  /tmp/harness.js" | sha256sum -c -
+          echo "ceb1206eb455995882a57bdc8b2a8082dbd283edafcadeb1e78f7b8473ea371d  /tmp/fixture.txt" | sha256sum -c -
+          cp /tmp/probe.js /tmp/real/piper/test-probe.js
+          python3 - <<'PROBE'
+          p = "/tmp/real/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>' + chr(10)
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("probe injected")
+          PROBE
+          mkdir -p test/bench && cp /tmp/harness.js test/bench/gap-bench.js
+          cp /tmp/fixture.txt /tmp/fx-base.txt
+          for m in stop stopq; do
+            echo "=== mode $m"
+            DOC=/tmp/fx-base.txt timeout 300 node test/bench/gap-bench.js /tmp/real $m "LF-$m" || echo "RUN FAILED $m"
+          done
+      - name: Summarise
+        run: |
+          set -u
+          python3 - <<'PY'
+          import glob, json
+          keys = ("tag","first_audio_ms","progress_before_stop","starts_before_stop","stop_click","starts_after_stop","rms_after_stop","wk_after_stop","wk_settled","progress_after_stop","final_progress","finished","errors")
+          for f in sorted(glob.glob("/tmp/lc-LF-*.json")):
+              d = json.load(open(f))
+              print(json.dumps({k: d.get(k) for k in keys}, default=str)[:700])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linefix
+          path: /tmp/lc-LF-*.json
+          if-no-files-found: warn
