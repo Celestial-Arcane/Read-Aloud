@@ -47,7 +47,7 @@ function poolCtx(extra) {
   class FakeWorker { constructor(url) { this.url = url; this.terminated = false; made.push(this); } terminate() { this.terminated = true; } }
   const handleWMsg = function onMsg() {}, handleWErr = function onErr() {};
   const P = { workerError: null };
-  const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, handleWMsg, handleWErr, pool: [], poolRR: 0, worker: null, POOL_MAX: 2,
+  const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, handleWMsg, handleWErr, pool: [], poolRR: 0, worker: null, POOL_MAX: 2, cur: null,
     wcb: {}, msgAt: {}, UI: { fail() {} }, console: { log() {} },
     navigator: { hardwareConcurrency: 1 }, SharedArrayBuffer: undefined, browser: undefined }, extra || {});
   const ctx = load("piper/shim.js", ["poolSize", "makeWorker", "getWorker", "killPool", "handleWErr"], g);
@@ -116,7 +116,7 @@ function predictCtx(extra) {
   class FakeWorker { constructor(url) { this.url = url; this.terminated = false; this.__jobs = []; this.posted = []; made.push(this); } terminate() { this.terminated = true; } postMessage(m) { this.posted.push(m); } }
   let now = 1000; const timers = [];
   const P = { workerError: null, pf: {} };
-  const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, pool: [], poolRR: 0, worker: null, POOL_MAX: 2, wcb: {}, msgAt: {}, wid: 0,
+  const g = Object.assign({ P, ROOT: "root/", Worker: FakeWorker, pool: [], poolRR: 0, worker: null, POOL_MAX: 2, wcb: {}, msgAt: {}, wid: 0, cur: null,
     lastMsg: 0, allow: {}, UI: { ready() {}, progress() {}, phase() {}, fail() {} }, console: { log() {} },
     setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => {},
     Date: { now: () => now },
@@ -126,7 +126,7 @@ function predictCtx(extra) {
 }
 
 test("shim: the stall watchdog is per job, so a silent worker still trips while the other keeps talking", async () => {
-  const { ctx, made, tick } = predictCtx();
+  const { ctx, made, tick } = predictCtx({ cur: { src: {} } });
   const c1 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
   const c2 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
   assert.equal(made.length, 2, "two workers, one job each");
@@ -141,7 +141,7 @@ test("shim: the stall watchdog is per job, so a silent worker still trips while 
 });
 
 test("shim: a dead worker rejects only its own job and leaves the pool", async () => {
-  const { ctx, made } = predictCtx();
+  const { ctx, made } = predictCtx({ cur: { src: {} } });
   const c1 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
   const c2 = ctx.wpredict("v", "hi", false).then(() => "resolved", (e) => e.message);
   const [a, b] = made;
@@ -156,19 +156,22 @@ test("shim: a dead worker rejects only its own job and leaves the pool", async (
   assert.ok(ctx.pool.indexOf(b) >= 0, "the live worker stays");
 });
 
-test("shim: the pool reuses an idle worker, grows only when it must, and posts a job behind an in-flight load", () => {
+test("shim: the pool reuses an idle worker, grows only once a sentence plays, and posts a job behind an in-flight load", () => {
   const { ctx, made } = poolCtx({ navigator: { hardwareConcurrency: 4 }, browser: { runtime: { getBrowserInfo() {} } } });
   const a = ctx.getWorker();
   assert.equal(made.length, 1, "an idle worker is reused rather than duplicated");
   assert.equal(ctx.getWorker(), a, "both idle: the same worker, no alternation for its own sake");
-  // one synthesising: the pool grows to two, which is the whole point of the pool
+  // a busy worker while nothing is playing: the job waits on that worker, no second one is built
   a.__jobs.push(99);
-  const b = ctx.getWorker();
-  assert.equal(made.length, 2, "a busy worker makes the pool grow");
+  assert.equal(ctx.getWorker(), a, "a job before playback waits on the worker that is there");
+  assert.equal(made.length, 1, "no second worker is built during the first sentence");
+  // once a sentence is playing, the pool grows to two, which is the whole point of the pool
+  const b = ctx.getWorker(false, true);
+  assert.equal(made.length, 2, "a playing sentence lets the pool grow");
   assert.notEqual(a, b);
   // both busy: still a pool member, never a third worker
   b.__jobs.push(98);
-  assert.equal([a, b].includes(ctx.getWorker()), true, "every worker busy: still a pool member, never a third");
+  assert.equal([a, b].includes(ctx.getWorker(false, true)), true, "every worker busy: still a pool member, never a third");
   // one busy again: the idle worker takes the job
   a.__jobs.length = 0;
   assert.equal(ctx.getWorker(), a, "the idle worker takes the job");
