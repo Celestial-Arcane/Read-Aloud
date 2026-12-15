@@ -1,0 +1,143 @@
+name: parts
+
+# Bench-only: how the text is cut into synthesis parts, on v1.0.51, one thread.
+on:
+  push:
+    branches: [gap-bench]
+    paths: ['.github/workflows/parts.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  inflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Celestial-Arcane-patch-1
+      - name: Install Firefox ESR, geckodriver and an audio sink
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pulseaudio unzip zip xz-utils >/dev/null
+          FF=153.9.0esr
+          curl -fsSL -o /tmp/ff.tar.xz "https://ftp.mozilla.org/pub/firefox/releases/${FF}/linux-x86_64/en-US/firefox-${FF}.tar.xz"
+          tar -xf /tmp/ff.tar.xz -C /tmp
+          /tmp/firefox/firefox --version || true
+          GV=v0.36.0
+          curl -fsSL -o /tmp/gd.tgz "https://github.com/mozilla/geckodriver/releases/download/${GV}/geckodriver-${GV}-linux64.tar.gz"
+          tar -xzf /tmp/gd.tgz -C /tmp
+          chmod +x /tmp/geckodriver
+          echo "FIREFOX=/tmp/firefox/firefox" >> "$GITHUB_ENV"
+          echo "GECKODRIVER=/tmp/geckodriver" >> "$GITHUB_ENV"
+      - name: Start a null audio sink
+        run: |
+          set -u
+          pulseaudio --daemonize=yes --exit-idle-time=-1 || true
+          sleep 2
+          pactl load-module module-null-sink sink_name=rasink || true
+          pactl set-default-sink rasink || true
+      - name: Build the package from the branch, exactly as it ships
+        run: |
+          set -eux
+          sha256sum piper/shim.js piper/worker.js
+          sh scripts/build.sh
+          ls -l dist/*.zip
+          sha256sum dist/*.zip
+          rm -rf /tmp/real && mkdir -p /tmp/real
+          unzip -q dist/*.zip -d /tmp/real
+          sha256sum /tmp/real/piper/shim.js /tmp/real/piper/worker.js
+          RAW=https://raw.githubusercontent.com/Celestial-Arcane/Read-Aloud/gap-bench/test/bench
+          curl -fsSL -o /tmp/probe.js "$RAW/probe.js"
+          curl -fsSL -o /tmp/harness.js "$RAW/gap-bench.js"
+          curl -fsSL -o /tmp/fixture.txt "$RAW/fixture.txt"
+          echo "41d148308b419ae011a75c351bf0e8e5f0c6b34b514f5cf34b7c2ce33332452a  /tmp/probe.js" | sha256sum -c -
+          echo "7c21ae75fa58c01ae83e7c56f9798b7cfe712103c77a5a9c7de8727acac11b12  /tmp/harness.js" | sha256sum -c -
+          echo "ceb1206eb455995882a57bdc8b2a8082dbd283edafcadeb1e78f7b8473ea371d  /tmp/fixture.txt" | sha256sum -c -
+          cp /tmp/probe.js /tmp/real/piper/test-probe.js
+          python3 - <<'PROBE'
+          p = "/tmp/real/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>\n'
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("probe injected, test harness only")
+          PROBE
+          cp /tmp/fixture.txt /tmp/fx-base.txt
+      - name: Second arm, v1.0.51 from the release
+        if: true
+        run: |
+          set -eux
+          rm -rf /tmp/v51 && mkdir -p /tmp/v51
+          curl -fsSL -o /tmp/v1051.zip "https://github.com/Celestial-Arcane/Read-Aloud/releases/download/v1.0.51/readaloud-extension-v1.0.51.zip"
+          echo "4588affa9769b4a14c29878e6d5be9a4b315786ab6cdb883b3a9929dd57ad717  /tmp/v1051.zip" | sha256sum -c -
+          unzip -q /tmp/v1051.zip -d /tmp/v51
+          sha256sum /tmp/v51/piper/shim.js
+          python3 - <<'PROBE'
+          import shutil
+          p = "/tmp/v51/reader/reader.html"
+          s = open(p, encoding="utf-8").read()
+          tag = '  <script src="../piper/test-probe.js"></script>' + chr(10)
+          assert "test-probe" not in s
+          s = s.replace('  <script src="../piper/packaged.js"></script>', tag + '  <script src="../piper/packaged.js"></script>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          shutil.copy("/tmp/probe.js", "/tmp/v51/piper/test-probe.js")
+          print("probe injected v51")
+          PROBE
+      - name: Patch the bench harness in this run only
+        run: |
+          set -eu
+          mkdir -p test/bench && cp /tmp/harness.js test/bench/gap-bench.js
+          cat > /tmp/patch-inflight.py <<'P2'
+          p = "test/bench/gap-bench.js"
+          s = open(p, encoding="utf-8").read()
+          EXTRA = '''
+              } else if (MODE === "parts") {
+                await sleep(600);
+                await execute("window.__ev=[]; window.__errs=[]; window.__parts=[]; return 1");
+                await execute("(function(){ var W=window.Worker; function W3(u,o){ var w=new W(u,o); try { w.addEventListener('message', function(e){ var d=e.data||{}; window.__parts.push({dir:'in', p:Math.round(performance.now()), id:d.id, ms:d.ms, ab:(d.ab&&d.ab.byteLength)?d.ab.byteLength:0}); }); } catch(x) {} return w; } W3.prototype=W.prototype; window.Worker=W3; var op=W.prototype.postMessage; W.prototype.postMessage=function(m){ try { window.__parts.push({dir:'out', p:Math.round(performance.now()), id:(m&&m.id), type:(m&&m.type), len:(m&&typeof m.text==='string')?m.text.length:-1, head:(m&&typeof m.text==='string')?m.text.slice(0,70):''}); } catch(x) {} return op.apply(this, arguments); }; return 1; })()");
+                await click("#play-toggle");
+                for (let k = 0; k < 240; k++) { await sleep(250); if ((await evCount("start")) >= 1) break; }
+                let done = false;
+                for (let k = 0; k < 900; k++) { await sleep(500); const lp = await prog(); if (/idle/i.test(lp) || /finished/i.test(lp)) { done = true; break; } }
+                out.finished = done;
+                out.final_progress = await prog();
+                out.parts = JSON.parse(await execute("return JSON.stringify(window.__parts||[])"));
+                out.events = JSON.parse(await execute("return JSON.stringify((window.__ev||[]).map(function(x){return {ev:x.ev,p:Math.round(x.p),dur:x.dur,part:x.part}}))"));
+                out.starts = out.events.filter(function (e) { return e.ev === "start"; }).length;
+                out.ends = out.events.filter(function (e) { return e.ev === "end"; }).length;
+                out.errors = await execute("return JSON.stringify(window.__errs||[])");
+          '''
+          i = s.index('    } else if (MODE === "sweep") {')
+          s = s[:i] + EXTRA + s[i:]
+          open(p, "w", encoding="utf-8").write(s)
+          print("patched")
+
+          P2
+          python3 /tmp/patch-inflight.py
+          node --check test/bench/gap-bench.js
+      - name: Part lengths, synthesis time per part, and the silence after each part
+        run: |
+          set -u
+          sha256sum /tmp/v51/piper/shim.js
+          DOC=/tmp/fx-base.txt timeout 600 node test/bench/gap-bench.js /tmp/v51 parts "PARTS-v51" || echo "RUN FAILED parts"
+      - name: Summarise
+        run: |
+          set -u
+          python3 - <<'PY'
+          import glob, json
+          for f in sorted(glob.glob("/tmp/lc-PARTS-*.json")):
+              d = json.load(open(f))
+              print("PARTS finished=%s starts=%s ends=%s errors=%s progress=%s" % (d.get("finished"), d.get("starts"), d.get("ends"), d.get("errors"), d.get("final_progress")))
+              print("OUT " + json.dumps(d.get("parts"))[:9000])
+              print("EV " + json.dumps(d.get("events"))[:6000])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parts
+          path: /tmp/lc-IF-*.json
+          if-no-files-found: warn
