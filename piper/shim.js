@@ -314,7 +314,7 @@
   /* worker.js has no queue of its own, so a second job posted to a worker that is still synthesising
      waits behind the first. Hand the job to an idle worker when there is one, and only fall back to
      round robin when every worker is busy. */
-  function getWorker(forLoad) {
+  function getWorker(forLoad, playing) {
     /* An idle worker first. Then, for a synthesis job, a worker whose only outstanding work is a load:
        posting the job behind that load on the same worker costs nothing and the sentence runs the moment
        the model is there, where a fresh worker would have to load its own copy first. */
@@ -326,7 +326,11 @@
     }
     if (idle) { worker = idle; return idle; }
     if (loadingOnly) { worker = loadingOnly; return loadingOnly; }
-    if (pool.length < poolSize()) { var w2 = makeWorker(); pool.push(w2); worker = w2; return w2; }
+    /* The second worker is built only once a sentence is already playing. Building it earlier - during the
+       first sentence's synthesis, or for the look-ahead that precedes it - puts a second copy of the model
+       load on the same cores as that first sentence, and the measurement is 553 ms of first audio for it.
+       Until then a job waits on the worker that is already there, which worker.js runs in order. */
+    if (pool.length < poolSize() && (pool.length === 0 || playing)) { var w2 = makeWorker(); pool.push(w2); worker = w2; return w2; }
     var next = pool[poolRR++ % pool.length];
     worker = next; return next;
   }
@@ -335,7 +339,7 @@
     pool = []; poolRR = 0; worker = null;
   }
   function wpredict(id, text, loadOnly) {
-    var __w = getWorker(!!loadOnly);
+    var __w = getWorker(!!loadOnly, !!(cur && cur.src));
     return new Promise(function (res, rej) {
       var k = ++wid; lastMsg = Date.now(); msgAt[k] = Date.now();
       if (__w.__jobs) __w.__jobs.push(k);
