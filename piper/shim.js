@@ -51,24 +51,25 @@
   function waitStart(my) { waitStop(); waitT = setTimeout(function () { waitT = 0; if (my === gen && cur && !cur.src) { waitOn = true; P.wait.on = true; P.wait.shows++; try { UI.wait(true); } catch (e) {} } }, WAIT_MS); }
   window.__shimClearDone = function (id) { if (!id) { done.clear(); doneBytes = 0; return; } Array.from(done.keys()).forEach(function (k) { if ((function () { try { return JSON.parse(k)[1] === id; } catch(e) { return false; } })()) { doneBytes -= done.get(k).bytes || 0; done.delete(k); } }); };
   /* Candidate d10 (scratch): clause split of very long sentences. A Piper utterance longer than SPLIT_MIN chars is synthesized and played as two parts cut at a clause boundary (, ; : or a spaced dash). Highlight and sentence index are unchanged: one onstart (first part) and one onend (last part). */
-  var SPLIT_MIN = 120, PART_MIN = 30, MULTI_GATE = 75, PART_TARGET = 40;
+  /* A synthesis part is capped at PART_CAP characters: the cut goes at a clause boundary (, ; : or a spaced
+     dash) at or before the cap when one exists, and at the last space before the cap otherwise. Measured on the
+     bench document, the longest single pause is one long part following one short sentence, so the cap is what
+     bounds the worst case: a part of PART_CAP characters synthesises in about 210 ms + 69 ms per character. */
+  var PART_CAP = 30, PART_MIN = 10;
   function splitClause(text) {
-    if (typeof text !== "string" || text.length < MULTI_GATE) return [text];
-    function once(t) {
-      var re = /[,;:]\s+|\s[\u2013\u2014-]\s/g, m, best = -1, bd = 1e9, mid = t.length / 2;
-      while ((m = re.exec(t))) { var k = m.index + m[0].length; if (k < PART_MIN || t.length - k < PART_MIN) continue; var d = Math.abs(k - mid); if (d < bd) { bd = d; best = k; } }
-      if (best < 0) { var sp = t.lastIndexOf(" ", Math.min(t.length - PART_MIN, Math.max(PART_MIN, Math.round(mid)))); if (sp >= PART_MIN) best = sp + 1; }
-      if (best < 0) return [t];
-      var a = t.slice(0, best), b = t.slice(best); if (!a.trim() || !b.trim()) return [t];
-      return [a, b];
+    if (typeof text !== "string" || text.length <= PART_CAP) return [text];
+    var out = [], rest = text;
+    while (rest.length > PART_CAP) {
+      var re = /[,;:]\s+|\s[\u2013\u2014-]\s/g, m, best = -1;
+      while ((m = re.exec(rest))) { var k = m.index + m[0].length; if (k < PART_MIN) continue; if (k > PART_CAP) break; best = k; }
+      if (best < 0) { var sp = rest.lastIndexOf(" ", PART_CAP); best = sp >= PART_MIN ? sp + 1 : -1; }
+      if (best < 0 || best >= rest.length) break;
+      var a = rest.slice(0, best), b = rest.slice(best);
+      if (!a.trim() || !b.trim()) break;
+      out.push(a); rest = b;
     }
-    var out = [text];
-    for (var g = 0; g < 3; g++) {
-      var next = [], changed = false;
-      out.forEach(function (p) { if (p.length > PART_TARGET * 1.5) { var r = once(p); if (r.length === 2) { changed = true; next.push(r[0], r[1]); return; } } next.push(p); });
-      out = next; if (!changed) break;
-    }
-    return out;
+    if (rest) out.push(rest);
+    return out.length ? out : [text];
   }
   function expandTexts(texts) { var out = []; (texts || []).forEach(function (t) { if (t && typeof t === "object") { out.push(t); return; } var parts = splitClause(t); parts.forEach(function (x, i) { out.push(parts.length === 1 ? x.trim() : { text: x.trim(), parent: t, idx: i }); }); }); return out; }
   function itemText(t) { return t && typeof t === "object" ? t.text : t; }
