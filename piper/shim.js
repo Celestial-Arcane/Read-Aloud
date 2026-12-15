@@ -355,6 +355,9 @@
           clearInterval(t); var c = wcb[k]; delete wcb[k]; delete msgAt[k];
           if (__w.__jobs) { var j = __w.__jobs.indexOf(k); if (j >= 0) __w.__jobs.splice(j, 1); }
           if (loadOnly) __w.__loading = Math.max(0, (__w.__loading || 0) - 1);
+          /* A worker that has gone silent is taken out of the pool while another one is alive: it will not
+             answer again, and leaving it in place would let the next job land on it. */
+          if (!loadOnly && pool.length > 1) { try { __w.terminate(); } catch (x) {} var pj = pool.indexOf(__w); if (pj >= 0) pool.splice(pj, 1); if (worker === __w) worker = null; if (__w.__jobs) __w.__jobs.length = 0; __w.__loading = 0; }
           c.rej(new Error(loadOnly ? "the download stopped, no data received" : "the voice engine stopped responding"));
         }
       }, 250);
@@ -431,7 +434,7 @@
     speak: function (u) {
       if (!u.voice || !u.voice.piperId) { waitStop(); UI.disposeIfPiperUnused(); return native.speak(toNative(u)); } UI.setName(u.voice.name);
       lastVoice = u.voice; awaitingGet = true; pendingPf = null; var my = ++gen; var parts = expandTexts([u.text]); cur = { u: u, my: my, src: null, parts: parts, idx: 0, resumeChunk: null }; waitStart(my); var t0 = performance.now(); ev("speak", u.text.slice(0, 30) + "|r=" + u.rate);
-      var terminal = false, started = false, staleCounted = false, expectedIdx = 0;
+      var terminal = false, started = false, staleCounted = false, expectedIdx = 0, retried = false;
       function markStale() { if (!staleCounted) { staleCounted = true; P.lifecycle.staleChunkDropped++; } }
       function live() { if (my !== gen || terminal || !cur || cur.my !== my) { markStale(); return false; } return true; }
       function seg(i) {
@@ -460,7 +463,15 @@
           });
         });
       }
-      function fail(e) { if (e && e.message === "stale") { markStale(); return; } if (my !== gen || terminal) { markStale(); return; } terminal = true; P.lifecycle.errors++; if (my === gen) { awaitingGet = false; pendingPf = null; waitStop(); } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed", notstored: true, message: "the voice is not stored yet" }); return; } if (e && e.message === "stale") return; var msg = String(e && e.message || e).slice(0, 120); UI.fail("Piper stopped: " + msg.slice(0, 80) + "."); ev("error", msg); if (u.onerror) u.onerror({ error: "piper-failed", message: msg }); }
+      function fail(e) { if (e && e.message === "stale") { markStale(); return; } if (my !== gen || terminal) { markStale(); return; }
+        /* The engine itself failed - a worker went silent or died - and another worker is alive: ask for the
+           same sentence once more instead of ending the reading and tearing the pool down. */
+        if (!retried && cur && /stopped responding|worker error/.test(String(e && e.message || e)) && pool.length > 0) {
+          retried = true; P.lifecycle.retries = (P.lifecycle.retries || 0) + 1; ev("retry", String(e && e.message || e).slice(0, 40));
+          var ridx = cur.idx; if (cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (x) {} cur.src = null; }
+          seg(ridx).catch(fail); return;
+        }
+        terminal = true; P.lifecycle.errors++; if (my === gen) { awaitingGet = false; pendingPf = null; waitStop(); } if (e && e.message === "notstored") { if (u.onerror) u.onerror({ error: "piper-failed", notstored: true, message: "the voice is not stored yet" }); return; } if (e && e.message === "stale") return; var msg = String(e && e.message || e).slice(0, 120); UI.fail("Piper stopped: " + msg.slice(0, 80) + "."); ev("error", msg); if (u.onerror) u.onerror({ error: "piper-failed", message: msg }); }
       seg(0).catch(fail);
     },
     prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,
