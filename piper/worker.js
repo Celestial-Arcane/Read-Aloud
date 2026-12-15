@@ -2609,10 +2609,10 @@
           return persist.then(function() {
           j.wasm.wasmPaths = base;
           /* Thread count for the engine. An extension page is not cross-origin isolated, in
-             Firefox or in Chrome, so it gets no SharedArrayBuffer and the engine runs a
-             single thread; asking for more only makes onnxruntime warn that the mode is
-             unavailable. Where shared memory does exist, ask for up to four threads. */
-          j.wasm.numThreads = typeof SharedArrayBuffer === "undefined" ? 1 : Math.min(4, (navigator.hardwareConcurrency || 2));
+             Firefox or in Chrome, so it gets no SharedArrayBuffer and the runtime runs one
+             thread whatever this asks for. This is the count it would use if the page had
+             shared memory. */
+          j.wasm.numThreads = Math.min(4, (navigator.hardwareConcurrency || 2));
           j.wasm.proxy = false;
           return xa.create(mb, { executionProviders: ["wasm"] }).catch(function(e) {
             return removeStored(dir, file).then(function() { return removeStored(dir, jfile); /* no orphaned half of a pair */ }).then(function() {
