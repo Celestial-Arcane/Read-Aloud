@@ -52,23 +52,39 @@
   window.__shimClearDone = function (id) { if (!id) { done.clear(); doneBytes = 0; return; } Array.from(done.keys()).forEach(function (k) { if ((function () { try { return JSON.parse(k)[1] === id; } catch(e) { return false; } })()) { doneBytes -= done.get(k).bytes || 0; done.delete(k); } }); };
   /* Candidate d10 (scratch): clause split of very long sentences. A Piper utterance longer than SPLIT_MIN chars is synthesized and played as two parts cut at a clause boundary (, ; : or a spaced dash). Highlight and sentence index are unchanged: one onstart (first part) and one onend (last part). */
   var SPLIT_MIN = 120, PART_MIN = 30, MULTI_GATE = 75, PART_TARGET = 40;
+  /* Boundary-aware cap (candidate G): a part is capped at PART_CAP characters and is never ended on a
+     function word (determiner, preposition, auxiliary, title or possessive). Inside the window it prefers a
+     punctuation boundary, then a conjunction or subordinator, then the last space that leaves a legal ending. */
+  var PART_CAP = 45, PART_MIN = 10;
+  var FW_END = /(^|[\s\u201c\u2018"'(])(a|an|the|this|that|these|those|my|your|his|her|its|our|their|some|any|no|every|each|either|neither|both|all|another|such|of|in|on|at|by|for|with|about|against|between|into|through|during|before|after|above|below|to|from|over|under|upon|within|without|across|along|around|behind|beyond|near|off|toward|towards|up|down|out|onto|per|via|than|is|am|are|was|were|be|been|being|have|has|had|do|does|did|will|would|shall|should|can|could|may|might|must|ought|mr|mrs|ms|dr|prof|st|sir|madam|rev|hon)$/i;
+  var FW_CONJ = /(^|[\s\u201c\u2018"'(])(and|but|or|nor|yet|so|because|although|though|while|whereas|unless|since|if|when|whenever|until|that|which|who|whom|whose)$/i;
+  function endsBad(s) { var t = s.replace(/\s+$/, ""); return FW_END.test(t) || /['\u2019]s$/i.test(t); }
+  function endsConj(s) { var t = s.replace(/\s+$/, ""); return FW_CONJ.test(t); }
   function splitClause(text) {
-    if (typeof text !== "string" || text.length < MULTI_GATE) return [text];
-    function once(t) {
-      var re = /[,;:]\s+|\s[\u2013\u2014-]\s/g, m, best = -1, bd = 1e9, mid = t.length / 2;
-      while ((m = re.exec(t))) { var k = m.index + m[0].length; if (k < PART_MIN || t.length - k < PART_MIN) continue; var d = Math.abs(k - mid); if (d < bd) { bd = d; best = k; } }
-      if (best < 0) { var sp = t.lastIndexOf(" ", Math.min(t.length - PART_MIN, Math.max(PART_MIN, Math.round(mid)))); if (sp >= PART_MIN) best = sp + 1; }
-      if (best < 0) return [t];
-      var a = t.slice(0, best), b = t.slice(best); if (!a.trim() || !b.trim()) return [t];
-      return [a, b];
+    if (typeof text !== "string" || text.length <= PART_CAP) return [text];
+    var out = [], rest = text;
+    while (rest.length > PART_CAP) {
+      var head = rest.slice(0, PART_CAP), cut = -1;
+      var re = /[,;:]\s+|\s[\u2013\u2014-]\s/g, m, best = -1;
+      while ((m = re.exec(head))) { var k = m.index + m[0].length; if (k < PART_MIN) continue; best = k; }
+      if (best > 0 && !endsBad(rest.slice(0, best))) cut = best;
+      if (cut < 0) {
+        var sp = head.lastIndexOf(" "), c2 = -1;
+        while (sp >= PART_MIN) { var cand = rest.slice(0, sp + 1); if (endsConj(cand) && !endsBad(cand)) { c2 = sp + 1; break; } sp = head.lastIndexOf(" ", sp - 1); }
+        if (c2 > 0) cut = c2;
+      }
+      if (cut < 0) {
+        var sp2 = head.lastIndexOf(" ");
+        while (sp2 >= PART_MIN) { if (!endsBad(rest.slice(0, sp2 + 1))) { cut = sp2 + 1; break; } sp2 = head.lastIndexOf(" ", sp2 - 1); }
+      }
+      if (cut < 0) { var sp3 = head.lastIndexOf(" "); if (sp3 >= PART_MIN) cut = sp3 + 1; }
+      if (cut < 0 || cut >= rest.length) break;
+      var a = rest.slice(0, cut), b = rest.slice(cut);
+      if (!a.trim() || !b.trim()) break;
+      out.push(a); rest = b;
     }
-    var out = [text];
-    for (var g = 0; g < 3; g++) {
-      var next = [], changed = false;
-      out.forEach(function (p) { if (p.length > PART_TARGET * 1.5) { var r = once(p); if (r.length === 2) { changed = true; next.push(r[0], r[1]); return; } } next.push(p); });
-      out = next; if (!changed) break;
-    }
-    return out;
+    if (rest) out.push(rest);
+    return out.length ? out : [text];
   }
   function expandTexts(texts) { var out = []; (texts || []).forEach(function (t) { if (t && typeof t === "object") { out.push(t); return; } var parts = splitClause(t); parts.forEach(function (x, i) { out.push(parts.length === 1 ? x.trim() : { text: x.trim(), parent: t, idx: i }); }); }); return out; }
   function itemText(t) { return t && typeof t === "object" ? t.text : t; }
