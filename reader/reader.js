@@ -323,7 +323,7 @@ function expandArabicLigatures(text) {
   return text.replace(/[\uFDF0-\uFDFF]/g, (c) => ARABIC_LIGATURE_TEXT[c] || c);
 }
 
-async function extractPdfText(file, token) {
+async function extractPdfText(file, token, onPartial) {
   const data = new Uint8Array(await file.arrayBuffer());
   const loadingTask = pdfjsLib.getDocument({ data });
   const pdf = await loadingTask.promise;
@@ -333,6 +333,14 @@ async function extractPdfText(file, token) {
   const segments = [];
   let out = [];
   let ocrPages = 0;
+  /* Hand the text recognised so far to the caller after every page, so a long scan can be read while
+     the rest of it is still being recognised. */
+  const soFar = () => {
+    if (!onPartial) return;
+    let t = segments.map((sg) => sg.text).join("\n");
+    if (out.length) t += (t ? "\n" : "") + out.join("\n");
+    onPartial(t);
+  };
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
     if (token !== loadToken) throw new Error("cancelled");
     const page = await pdf.getPage(pageNum);
@@ -352,6 +360,7 @@ async function extractPdfText(file, token) {
       canvas.width = canvas.height = 0;
       if (token !== loadToken) throw new Error("cancelled");
       segments.push({ ocr: true, text: pageText + "\n" });
+      soFar();
       continue;
     }
     // Rebuild lines from positioned items, then paragraphs between pages.
@@ -384,6 +393,7 @@ async function extractPdfText(file, token) {
     if (pageStart > 1 && out[pageStart - 1] === "" && out.length > pageStart && out[pageStart - 2] &&
         RAText.continuesAcrossPages(out[pageStart - 2], out[pageStart])) out.splice(pageStart - 1, 1);
     out.push(""); // paragraph break between pages
+    soFar();
   }
   if (out.length) segments.push({ ocr: false, text: out.join("\n") });
   cancelOcrBtn.hidden = true;
@@ -466,41 +476,49 @@ function documentDirection(list) {
   return "ltr";
 }
 
+function makeSentenceSpan(s, i) {
+  const span = document.createElement("span");
+  // A sentence of several thousand characters (a file with no punctuation) is laid out as its own block: as one inline box over
+  // thousands of lines the browser lays it out in quadratic time and Play takes seconds to start.
+  span.className = s.length > 8000 ? "sentence long" : "sentence";
+  span.setAttribute("dir", "auto"); // each sentence picks its own direction from its first strong character, so the speaking bar (:dir() in reader.css) sits on the side the sentence starts, even in mixed-script documents
+  span.textContent = s; // the gap between sentences is a text node between the spans (below), so it sits on the article side, not inside an isolated span
+  span.tabIndex = 0;
+  span.setAttribute("role", "button");
+  span.setAttribute("aria-label", "Read from sentence " + (i + 1));
+  span.addEventListener("click", () => {
+    if (playbackAllowed()) playFullFrom(i); // click any sentence to start reading from it
+  });
+  span.addEventListener("contextmenu", (ev) => {
+    const off = caretOffsetInSpan(span, ev.clientX, ev.clientY);
+    if (off < 0) return; // no caret position available: leave the normal menu alone
+    ev.preventDefault();
+    readFromWord(i, off);
+  });
+  span.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
+      ev.preventDefault();
+      if (playbackAllowed()) playFullFrom(i);
+    }
+  });
+  return span;
+}
 function renderSentences() {
   textView.innerHTML = "";
   textView.setAttribute("dir", documentDirection(sentences));
-  sentenceEls = sentences.map((s, i) => {
-    const span = document.createElement("span");
-    // A sentence of several thousand characters (a file with no punctuation) is laid out as its own block: as one inline box over
-    // thousands of lines the browser lays it out in quadratic time and Play takes seconds to start.
-    span.className = s.length > 8000 ? "sentence long" : "sentence";
-    span.setAttribute("dir", "auto"); // each sentence picks its own direction from its first strong character, so the speaking bar (:dir() in reader.css) sits on the side the sentence starts, even in mixed-script documents
-    span.textContent = s; // the gap between sentences is a text node between the spans (below), so it sits on the article side, not inside an isolated span
-    // Click-to-seek, made keyboard-operable (B8): focusable, button role,
-    // Enter/Space starts reading from this sentence.
-    span.tabIndex = 0;
-    span.setAttribute("role", "button");
-    span.setAttribute("aria-label", "Read from sentence " + (i + 1));
-    span.addEventListener("click", () => {
-      if (playbackAllowed()) playFullFrom(i); // click any sentence to start reading from it
-    });
-    // Right-click a word: read from exactly that word to the end of the document.
-    span.addEventListener("contextmenu", (ev) => {
-      const off = caretOffsetInSpan(span, ev.clientX, ev.clientY);
-      if (off < 0) return; // no caret position available: leave the normal menu alone
-      ev.preventDefault();
-      readFromWord(i, off);
-    });
-    span.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
-        ev.preventDefault();
-        if (playbackAllowed()) playFullFrom(i);
-      }
-    });
+  sentenceEls = sentences.map((s, i) => makeSentenceSpan(s, i));
+  sentenceEls.forEach((el, i) => { if (i > 0) textView.appendChild(document.createTextNode(" ")); textView.appendChild(el); });
+}
+/* Add the sentences recognised since the last render to the end of the page, without rebuilding what is
+   already there: the text grows under the reader instead of jumping back to the top. */
+function appendSentences(from) {
+  for (let i = from; i < sentences.length; i++) {
     if (i > 0) textView.appendChild(document.createTextNode(" "));
+    const span = makeSentenceSpan(sentences[i], i);
     textView.appendChild(span);
-    return span;
-  });
+    sentenceEls.push(span);
+  }
+  textView.setAttribute("dir", documentDirection(sentences));
 }
 
 /* ---------- Read from the right-clicked word ---------- */
@@ -628,10 +646,39 @@ function updateProgress(st) {
     if (Math.abs(delta) > 4) window.scrollBy({ top: delta, behavior: "smooth" });
   }
   if (st.state !== "idle" && sentences.length) scheduleSavePosition(hi);
+  if (progressive && st.state !== "speaking") applyProgressive();
 }
 
 let loadToken = 0;
 let lastOcrPages = 0;
+/* A scanned PDF is recognised page by page; the text recognised so far is shown while the rest is
+   still being recognised, so the first pages can be read instead of waiting for the whole document.
+   Nothing is re-rendered while a sentence is being spoken - the waiting text is applied on a pause, a
+   stop or the end - so a long recognition never interrupts playback. */
+let progressive = null;
+function applyProgressive() {
+  if (!progressive) return;
+  const pr = progressive;
+  if (pr.token !== loadToken) return;
+  const t = pr.text;
+  if (!t || t.length <= pr.applied) return;
+  const st = engine.getState();
+  const next = RAText.splitIntoSentences(t);
+  if (!next.length || next.length <= sentences.length) { pr.applied = t.length; return; }
+  const had = sentences.length;
+  const delta = next.slice(had);
+  sentences = next;
+  if (!had) {
+    renderSentences();
+    engine.load(sentences, 0);
+  } else {
+    appendSentences(had);
+    engine.append(delta); // grows the queue; nothing that is playing is touched
+  }
+  setTransportEnabled(true);
+  pr.applied = t.length;
+  updateProgress(engine.getState());
+}
 const cancelOcrBtn = document.getElementById("cancel-ocr");
 cancelOcrBtn.addEventListener("click", async () => {
   loadToken++;
@@ -701,9 +748,25 @@ async function handleFile(file) {
     const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
     const isHtml = /\.html?$/i.test(file.name) || file.type === "text/html";
     lastOcrPages = 0;
-    const text = isPdf ? await extractPdfText(file, token) : isHtml ? await extractHtmlText(file) : await extractTxtText(file);
-    if (token !== loadToken) return; // replaced or cancelled while loading
+    progressive = { token: token, text: "", applied: 0 };
+    const onPartial = (t) => { if (token !== loadToken) return; progressive.text = t; applyProgressive(); };
+    const text = isPdf ? await extractPdfText(file, token, onPartial) : isHtml ? await extractHtmlText(file) : await extractTxtText(file);
+    if (token !== loadToken) { progressive = null; return; } // replaced or cancelled while loading
     if (fileNote) showFileMsg(fileNote, "note");
+    /* Reading started while the scan was still being recognised: keep the queue that is speaking and let
+       the rest of the text arrive on the next pause or stop, rather than stopping the reader mid-sentence
+       the moment recognition finishes. */
+    const startedEarly = progressive && sentences.length > 0 && engine.getState().state === "speaking";
+    if (startedEarly) {
+      const full = RAText.splitIntoSentences(text);
+      applyDetectedLanguage(text, file.name);
+      if (full.length > sentences.length) { progressive.text = text; progressive.applied = 0; }
+      else progressive = null;
+      setFileStatus(`Loaded ${file.name}: ${sentences.length} sentences so far, more still being recognised.`, `Loaded ${shortName(file.name)}: ${sentences.length} sentences so far.`);
+      try { window.dispatchEvent(new CustomEvent("ra-doc-loaded")); } catch (e) {}
+      return;
+    }
+    progressive = null;
     sentences = RAText.splitIntoSentences(text);
     if (!sentences.length) {
       resetDocument();
