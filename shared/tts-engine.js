@@ -183,6 +183,22 @@
       emit("state", getState());
     }
 
+    /* Add sentences to the end of the queue without touching what is playing. Used when a scanned
+       document's text arrives page by page: the reader grows while the reader reads, with no restart. */
+    function append(newSentences) {
+      var raw = (newSentences || []).slice();
+      if (!raw.length) return sentences.length;
+      var base = sentenceMap.length ? Math.max.apply(null, sentenceMap) + 1 : sentences.length;
+      raw.forEach(function (s, i) {
+        splitLong(s).forEach(function (part) {
+          sentences.push(part);
+          sentenceMap.push(base + i);
+        });
+      });
+      emit("state", getState());
+      return sentences.length;
+    }
+
     function play(fromIndex) {
       if (!supported()) {
         emit("error", { error: "tts-unsupported", state: getState() });
@@ -296,6 +312,7 @@
       on: on,
       supported: supported,
       load: load,
+      append: append,
       play: play,
       pause: pause,
       resume: resume,
