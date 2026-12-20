@@ -44,18 +44,44 @@ window.RAPiperDL = (function () {
   /* download(piperId, onProgress) -> Promise. onProgress(loaded, total) is monotonic: the worker reports a combined fraction across both files of the voice, so the small .onnx.json finishing first never shows 100% early.
      Rejects with Error(message) on failure; nothing is stored in that case. */
   var startGen = {};
+  /* A download that stops receiving bytes must not leave the user with a frozen ring and Cancel as the
+     only way out. Every worker message (ready, prog, phase) re-arms this timer; if nothing arrives for
+     STALL_MS the download is treated as stalled: the worker is terminated, the voice's partial pair is
+     swept with the same remove() Cancel uses, and the promise rejects with a message the voice list can
+     show. A slow connection is unaffected because each progress report re-arms it. Verification is
+     CPU-bound with no network traffic, so it gets its own longer window. */
+  var STALL_MS = 30000, VERIFY_MS = 120000;
   function download(piperId, onProgress, onPhase) {
     var myGen = startGen[piperId] = (startGen[piperId] || 0) + 1;
     var worker = new Worker("../piper/worker.js");
+    var settled = false, stallT = 0;
     var done = new Promise(function (res, rej) {
+      function arm(ms) {
+        if (settled) return;
+        clearTimeout(stallT);
+        stallT = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          try { worker.terminate(); } catch (e) {}
+          /* Same sweep as Cancel, and for the same reason: a terminated worker's last OPFS write can land
+             after the terminate. Only while no newer download of this voice has started since. */
+          var gen = myGen;
+          var sweep = function () { if ((startGen[piperId] || 0) !== gen) return; remove(piperId).catch(function () {}); };
+          setTimeout(sweep, 150); setTimeout(sweep, 1600); setTimeout(sweep, 9200);
+          rej(new Error("the connection stalled: no data for " + Math.round(ms / 1000) + " seconds"));
+        }, ms);
+      }
+      arm(STALL_MS);
       worker.onmessage = function (e) {
         var m = e.data;
-        if (m.ready) { worker.postMessage({ id: 1, voiceId: piperId, type: "load", dl: true }); return; }
-        if (m.prog) { if (onProgress) onProgress(m.prog.loaded, m.prog.total); return; }
-        if (m.phase) { if (onPhase) onPhase(m.phase); return; } /* "verify": download finished, checksum and save running */
+        if (settled) return;
+        if (m.ready) { arm(STALL_MS); worker.postMessage({ id: 1, voiceId: piperId, type: "load", dl: true }); return; }
+        if (m.prog) { arm(STALL_MS); if (onProgress) onProgress(m.prog.loaded, m.prog.total); return; }
+        if (m.phase) { arm(m.phase === "verify" ? VERIFY_MS : STALL_MS); if (onPhase) onPhase(m.phase); return; }
+        settled = true; clearTimeout(stallT);
         if (m.error) rej(new Error(m.error)); else res(true);
       };
-      worker.onerror = function (e) { rej(new Error(e.message || "worker error")); };
+      worker.onerror = function (e) { if (settled) return; settled = true; clearTimeout(stallT); rej(new Error(e.message || "worker error")); };
     });
     /* cancel(): terminate the worker, then remove the voice's pair. Termination is immediate and can land
        MID-PERSIST: the worker writes only after both files verify, but the two writes are not atomic, so a
@@ -64,6 +90,7 @@ window.RAPiperDL = (function () {
        pair turned out complete it is removed too, which matches the cancel the user asked for. */
     return { promise: done.then(function (r) { worker.terminate(); return r; }, function (e) { worker.terminate(); throw e; }),
              cancel: function () {
+               settled = true; clearTimeout(stallT);
                worker.terminate();
                /* The terminated worker's last OPFS write can still land well after the 150 ms remove on a large
                   voice (seen: a 0-byte .onnx.json 11 s after a cancel at 100% of Lessac). Sweep again later, but
