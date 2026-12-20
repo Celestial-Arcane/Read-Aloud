@@ -67,6 +67,7 @@ window.VoiceDropdown = (function () {
       var http = msg.match(/HTTP (\d+)/i);
       if (http) return "the server answered HTTP " + http[1];
       if (/incomplete|\bbytes\b/i.test(msg)) return "the connection stopped mid-download";
+      if (/stalled/i.test(msg)) return "the connection stalled and no data arrived for 30 seconds - try again";
       if (/unavailable|failed to start/i.test(msg)) return "the download could not start";
       return "the download stopped";
     }
