@@ -2497,6 +2497,9 @@
     });
   }
   function download(url, expected, voiceId, pkg, progBase, progTotal) {
+    /* The page runs a short no-data window while bytes are moving and a longer one while a connection is being
+       made: DNS, TLS, a redirect and a slow server's think time before the first byte are not a stalled transfer. */
+    self.postMessage({ phase: "connect", voiceId: voiceId });
     return fetch(url).then(function(r) {
       if (!r.ok) throw new Error("download failed (HTTP " + r.status + ")");
       var total = expected || +r.headers.get("content-length") || 0, loaded = 0, chunks = [], rd = r.body.getReader();
@@ -2562,7 +2565,9 @@
         var srcTotal = progBase + (srcs[k].size || (progTotal - progBase));
         return download(srcs[k].url, 0, voiceId, false, progBase, srcTotal).then(function(bytes) {
           /* The model file is fully downloaded: tell the page that the checksum check (and the save after it) has started, so it can say "Verifying" instead of sitting at 100% silently. */
-          if (/\.onnx$/.test(name)) self.postMessage({ phase: "verify", voiceId: voiceId });
+          /* Both files report the phase, not only the model: the page gives a checksum run the same long window
+             whichever file it is, so the small .onnx.json is not left counted as network time. */
+          self.postMessage({ phase: "verify", voiceId: voiceId });
           return sha256hex(bytes).then(function(h) {
             if (h !== srcs[k].sha) {
               lastErr = new Error("the downloaded file does not match the expected checksum, so nothing was saved");
