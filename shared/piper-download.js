@@ -45,19 +45,35 @@ window.RAPiperDL = (function () {
      Rejects with Error(message) on failure; nothing is stored in that case. */
   var startGen = {};
   /* A download that stops receiving bytes must not leave the user with a frozen ring and Cancel as the
-     only way out. Every worker message (ready, prog, phase) re-arms this timer; if nothing arrives for
-     STALL_MS the download is treated as stalled: the worker is terminated, the voice's partial pair is
-     swept with the same remove() Cancel uses, and the promise rejects with a message the voice list can
-     show. A slow connection is unaffected because each progress report re-arms it. Verification is
-     CPU-bound with no network traffic, so it gets its own longer window. */
-  var STALL_MS = 30000, VERIFY_MS = 120000;
+     only way out. Every worker message (ready, prog, phase) re-arms a timer; if nothing arrives in the
+     window for the current phase the download is treated as stalled: the worker is terminated, the voice's
+     partial pair is swept with the same remove() Cancel uses, and the promise rejects with a message the
+     voice list can show.
+     There are three windows because the three phases are not the same thing:
+       CONNECT_MS - from starting a request to its first byte. DNS, TLS, a redirect and a slow server's
+                    think time all happen here and none of them is a stalled transfer, so it gets the same
+                    long window as verification.
+       STALL_MS   - bytes are moving and then stop. This is the only window that means "the connection
+                    stalled", and every progress report re-arms it, so a slow transfer that keeps moving
+                    is safe.
+       VERIFY_MS  - the file has arrived and its checksum is being computed, with no network traffic at all.
+     The rejection names the phase it was actually in, so a slow first byte or a long checksum is never
+     reported as a stalled connection. */
+  var CONNECT_MS = 120000, STALL_MS = 30000, VERIFY_MS = 120000;
+  var WINDOW_MS = { connect: CONNECT_MS, download: STALL_MS, verify: VERIFY_MS };
+  var STALL_TEXT = {
+    connect: function (s) { return "the connection did not answer for " + s + " seconds"; },
+    download: function (s) { return "the connection stalled: no data for " + s + " seconds"; },
+    verify: function (s) { return "checking the downloaded file did not finish within " + s + " seconds"; }
+  };
   function download(piperId, onProgress, onPhase) {
     var myGen = startGen[piperId] = (startGen[piperId] || 0) + 1;
     var worker = new Worker("../piper/worker.js");
     var settled = false, stallT = 0;
     var done = new Promise(function (res, rej) {
-      function arm(ms) {
+      function arm(ph) {
         if (settled) return;
+        var ms = WINDOW_MS[ph] || STALL_MS;
         clearTimeout(stallT);
         stallT = setTimeout(function () {
           if (settled) return;
@@ -68,16 +84,16 @@ window.RAPiperDL = (function () {
           var gen = myGen;
           var sweep = function () { if ((startGen[piperId] || 0) !== gen) return; remove(piperId).catch(function () {}); };
           setTimeout(sweep, 150); setTimeout(sweep, 1600); setTimeout(sweep, 9200);
-          rej(new Error("the connection stalled: no data for " + Math.round(ms / 1000) + " seconds"));
+          rej(new Error((STALL_TEXT[ph] || STALL_TEXT.download)(Math.round(ms / 1000))));
         }, ms);
       }
-      arm(STALL_MS);
+      arm("connect"); /* a connection has to be made before any byte can arrive */
       worker.onmessage = function (e) {
         var m = e.data;
         if (settled) return;
-        if (m.ready) { arm(STALL_MS); worker.postMessage({ id: 1, voiceId: piperId, type: "load", dl: true }); return; }
-        if (m.prog) { arm(STALL_MS); if (onProgress) onProgress(m.prog.loaded, m.prog.total); return; }
-        if (m.phase) { arm(m.phase === "verify" ? VERIFY_MS : STALL_MS); if (onPhase) onPhase(m.phase); return; }
+        if (m.ready) { arm("connect"); worker.postMessage({ id: 1, voiceId: piperId, type: "load", dl: true }); return; }
+        if (m.prog) { arm("download"); if (onProgress) onProgress(m.prog.loaded, m.prog.total); return; }
+        if (m.phase) { arm(m.phase === "verify" ? "verify" : "connect"); if (onPhase) onPhase(m.phase); return; }
         settled = true; clearTimeout(stallT);
         if (m.error) rej(new Error(m.error)); else res(true);
       };
