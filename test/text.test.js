@@ -535,3 +535,115 @@ test("lineFromItems keeps a full stop that touches the next item as a sentence e
   assert.equal(RAText.lineFromItems([it(".", 0, 3), it("7", 3, 5)]), ". 7");
   assert.equal(RAText.lineFromItems([it("11", 0, 10), it(":", 10, 3), it("45", 13, 10)]), "11:45");
 });
+
+/* ---------- running headers, footers and page numbers ---------- */
+test("stripRunningFurniture drops a header and a footer that repeat on every page", () => {
+  const items = [];
+  for (let p = 1; p <= 6; p++) {
+    items.push({ text: "RFC 9110   HTTP Semantics   June 2022", y: 796, h: 841, page: p });
+    items.push({ text: "Fielding, et al.   Standards Track   Page " + (p + 4), y: 108, h: 841, page: p });
+    items.push({ text: "Body line one on page " + p + ", ordinary prose.", y: 700, h: 841, page: p });
+    items.push({ text: "Body line two on page " + p + ", ordinary prose.", y: 686, h: 841, page: p });
+    items.push({ text: "Body line three on page " + p + ", ordinary prose.", y: 672, h: 841, page: p });
+    items.push({ text: "Body line four on page " + p + ", ordinary prose.", y: 658, h: 841, page: p });
+    items.push({ text: "Body line five on page " + p + ", ordinary prose.", y: 644, h: 841, page: p });
+  }
+  const res = RAText.stripRunningFurniture(items);
+  assert.equal(res.drop.length, 12);
+  res.drop.forEach((i) => assert.match(items[i].text, /RFC 9110|Fielding, et al\./));
+});
+
+test("stripRunningFurniture keeps a column heading that sits near the top of a page", () => {
+  // The arXiv case: "3.2 Attention" is the first line of a column, one normal line gap above its paragraph.
+  const items = [];
+  for (let p = 1; p <= 6; p++) {
+    items.push({ text: "2", y: 42, h: 792, page: p });
+    // A real paper has a different heading on each page; only the page number repeats.
+    items.push({ text: ["3.2   Attention", "4.1   Encoder", "5.3   Embeddings", "6.1   Results", "7.2   Training", "8.4   Conclusion"][p - 1], y: 700, h: 792, page: p });
+    items.push({ text: "An attention function maps a query and a set of key-value pairs.", y: 686, h: 792, page: p });
+    items.push({ text: "The output is computed as a weighted sum of the values.", y: 672, h: 792, page: p });
+    items.push({ text: "Multi-head attention allows the model to attend jointly.", y: 658, h: 792, page: p });
+    items.push({ text: "Scaled dot-product attention is identical in cost.", y: 644, h: 792, page: p });
+  }
+  const res = RAText.stripRunningFurniture(items);
+  const texts = res.drop.map((i) => items[i].text);
+  assert.ok(!texts.some((t) => /Attention/.test(t)), "a column heading must not be dropped");
+  assert.equal(texts.length, 6, "only the six page numbers go");
+});
+
+test("stripRunningFurniture keeps a numbered list item and a one-off footnote", () => {
+  const items = [];
+  for (let p = 1; p <= 6; p++) {
+    items.push({ text: ["1. Introduction", "2. Methods", "3. Results", "4. Discussion", "5. Limits", "6. Conclusion"][p - 1], y: 720, h: 841, page: p });
+    items.push({ text: "Numbered list item one.", y: 706, h: 841, page: p });
+    items.push({ text: "Numbered list item two.", y: 692, h: 841, page: p });
+    items.push({ text: "Numbered list item three.", y: 678, h: 841, page: p });
+    items.push({ text: "Numbered list item four.", y: 664, h: 841, page: p });
+    if (p === 1) items.push({ text: "‡ Work performed while at a research lab.", y: 40, h: 841, page: p });
+  }
+  const res = RAText.stripRunningFurniture(items);
+  const texts = res.drop.map((i) => items[i].text);
+  assert.ok(!texts.some((t) => /Introduction|‡/.test(t)), "a list item or a one-off footnote is not furniture");
+});
+
+test("stripRunningFurniture drops page numbers in the shapes documents use", () => {
+  const shapes = ["3", "- 3 -", "Page 3", "3 of 12", "iii"];
+  shapes.forEach((shape) => {
+    const items = [];
+    for (let p = 1; p <= 5; p++) {
+      items.push({ text: shape.replace(/\d+|[ivx]+/i, String(p)), y: 40, h: 841, page: p });
+      for (let k = 0; k < 5; k++) items.push({ text: "Body line " + k + " of page " + p + ".", y: 700 - k * 14, h: 841, page: p });
+    }
+    const res = RAText.stripRunningFurniture(items);
+    assert.equal(res.drop.length, 5, shape + " should be recognised as a page number");
+  });
+});
+
+test("stripRunningFurniture leaves a title page alone", () => {
+  const items = [
+    { text: "A Short Title", y: 700, h: 841, page: 1 },
+    { text: "by Someone", y: 660, h: 841, page: 1 },
+    { text: "Body line one.", y: 500, h: 841, page: 2 },
+    { text: "Body line two.", y: 486, h: 841, page: 2 },
+    { text: "Body line three.", y: 472, h: 841, page: 2 },
+    { text: "Body line four.", y: 458, h: 841, page: 2 },
+    { text: "Body line five.", y: 444, h: 841, page: 2 }
+  ];
+  assert.equal(RAText.stripRunningFurniture(items).drop.length, 0);
+});
+
+test("stripRunningFurniture keeps short body lines and a short word in the margin", () => {
+  const items = [];
+  for (let p = 1; p <= 4; p++) {
+    items.push({ text: "Short.", y: 400, h: 841, page: p });              // a short line inside the text block
+    if (p === 2) items.push({ text: "Also short.", y: 40, h: 841, page: p }); // one short margin line, only on page 2
+    for (let k = 0; k < 5; k++) items.push({ text: "Body line " + k + " of page " + p + ".", y: 700 - k * 14, h: 841, page: p });
+  }
+  assert.equal(RAText.stripRunningFurniture(items).drop.length, 0, "short text is not furniture unless it repeats in the margin");
+});
+
+test("stripRunningFurniture drops a one-word running head that repeats on half the pages", () => {
+  // A book that prints the chapter name alone at the top of each page, with the page number on the next line.
+  const items = [];
+  for (let p = 1; p <= 8; p++) {
+    items.push({ text: "Introduction", y: 587, h: 612, page: p });
+    items.push({ text: String(p + 1), y: 560, h: 612, page: p });
+    for (let k = 0; k < 6; k++) items.push({ text: "Body line " + k + " of page " + p + ", ordinary prose.", y: 500 - k * 12, h: 612, page: p });
+  }
+  const res = RAText.stripRunningFurniture(items);
+  const texts = res.drop.map((i) => items[i].text).concat(Object.keys(res.replace || {}).map((k) => items[k].text));
+  assert.ok(texts.some((t) => /^Introduction$/.test(t)), "the running head should go");
+  assert.ok(!texts.some((t) => /Body line/.test(t)), "no body line may be touched");
+});
+
+test("stripRunningFurniture does not strip a short word that repeats in the margin", () => {
+  const items = [];
+  for (let p = 1; p <= 8; p++) {
+    items.push({ text: "The", y: 587, h: 612, page: p });
+    for (let k = 0; k < 6; k++) items.push({ text: "Body line " + k + " of page " + p + ".", y: 500 - k * 12, h: 612, page: p });
+  }
+  const res = RAText.stripRunningFurniture(items);
+  // A whole line that repeats is furniture and may go; what must not happen is a partial strip of a short word.
+  assert.equal(Object.keys(res.replace || {}).length, 0, "no line may be partly stripped");
+  res.drop.forEach((i) => assert.equal(items[i].text, "The", "only the repeated whole line may be dropped"));
+});
