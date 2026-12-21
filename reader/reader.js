@@ -333,6 +333,28 @@ async function extractPdfText(file, token, onPartial) {
   const segments = [];
   let out = [];
   let ocrPages = 0;
+  /* Running headers, footers and page numbers are furniture, and read aloud they turn every page into the
+     document's title. Each text line keeps the page it came from and its baseline, so the strip can tell a
+     line that comes back on every page from a line of the document itself. OCR pages carry no marks:
+     recognised text is already the visible content, and the strip only ever sees text-layer lines. */
+  let runMeta = [];
+  const flushTextRun = () => {
+    if (!out.length) return;
+    const marks = [];
+    for (let i = 0; i < out.length; i++) if (runMeta[i]) marks.push({ text: out[i], y: runMeta[i].y, h: runMeta[i].h, page: runMeta[i].page, i: i });
+    let keep = out;
+    if (marks.length && RAText.stripRunningFurniture) {
+      const res = RAText.stripRunningFurniture(marks);
+      const stripIdx = {};
+      Object.keys(res.replace || {}).forEach((k) => { stripIdx[marks[Number(k)].i] = res.replace[k]; });
+      if (res.drop.length || Object.keys(stripIdx).length) {
+        const drop = new Set(res.drop.map((k) => marks[k].i));
+        keep = out.map((t, i) => (stripIdx[i] !== undefined ? stripIdx[i] : t)).filter((t, i) => !drop.has(i));
+      }
+    }
+    segments.push({ ocr: false, text: keep.join("\n") });
+    out = []; runMeta = [];
+  };
   /* Hand the text recognised so far to the caller after every page, so a long scan can be read while
      the rest of it is still being recognised. */
   const soFar = () => {
@@ -349,7 +371,10 @@ async function extractPdfText(file, token, onPartial) {
     if (!hasText) {
       // No text layer: recognise the page image locally.
       if (typeof Tesseract === "undefined") { out.push(""); continue; }
-      if (out.length) { segments.push({ ocr: false, text: out.join("\n") }); out = []; }
+      if (out.length) flushTextRun();
+      /* The text before a scanned page is complete at this point: hand it over before recognition starts,
+         so a mixed document shows its first pages at once instead of waiting for the scan behind them. */
+      soFar();
       ocrPages++;
       progressEl.textContent = "Recognising text on page " + pageNum + " of " + pdf.numPages + " (scanned page, done on this device)…";
       if (token === loadToken) cancelOcrBtn.hidden = false; // a superseded load must not re-show it
@@ -368,6 +393,15 @@ async function extractPdfText(file, token, onPartial) {
     // not interleave line by line (RAText.splitColumns returns one column
     // for ordinary single-column pages, leaving behavior unchanged).
     const pageStart = out.length;
+    const vp = page.view || null;
+    const pageBase = vp ? vp[1] : 0;
+    const pageH = vp ? (vp[3] - vp[1]) : 0;
+    /* Pushes a text line and its position: y is the baseline of the line's first item, in page points. */
+    const pushTextLine = (t, items2) => {
+      out.push(t);
+      const first = items2 && items2.length ? items2[0] : null;
+      runMeta.push({ y: first && first.transform ? first.transform[5] - pageBase : null, h: pageH, page: pageNum });
+    };
     for (const columnItems of RAText.splitColumns(RAText.foldMarks(content.items))) {
       let lastY = null;
       let lineItems = [];
@@ -376,7 +410,7 @@ async function extractPdfText(file, token, onPartial) {
         // A zero-width mark (shadda, kasra, damma) sits above or below the baseline: it never starts a new line.
         const riding = item.width === 0 && item.str && /^[\s\u0000\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\uFC5E-\uFC63\uFE70-\uFE7F]*$/.test(item.str);
         if (lastY !== null && y !== null && !riding && Math.abs(y - lastY) > 2) {
-          out.push(RAText.lineFromItems(lineItems));
+          pushTextLine(RAText.lineFromItems(lineItems), lineItems);
           lineItems = [];
         }
         lineItems.push(item);
@@ -384,18 +418,27 @@ async function extractPdfText(file, token, onPartial) {
         // Empty hasEOL items are line-break markers: flush the pending line
         // once, never as a blank line (a blank line here would break
         // de-hyphenation of words split across lines).
-        if (item.hasEOL) { const l = RAText.lineFromItems(lineItems); if (l) out.push(l); lineItems = []; lastY = null; }
+        if (item.hasEOL) { const l = RAText.lineFromItems(lineItems); if (l) pushTextLine(l, lineItems); lineItems = []; lastY = null; }
       }
       const rest = RAText.lineFromItems(lineItems);
-      if (rest) out.push(rest);
+      if (rest) pushTextLine(rest, lineItems);
     }
     // A sentence cut by the page break stays one sentence: drop the blank line left by the previous page.
     if (pageStart > 1 && out[pageStart - 1] === "" && out.length > pageStart && out[pageStart - 2] &&
-        RAText.continuesAcrossPages(out[pageStart - 2], out[pageStart])) out.splice(pageStart - 1, 1);
-    out.push(""); // paragraph break between pages
-    soFar();
+        RAText.continuesAcrossPages(out[pageStart - 2], out[pageStart])) { out.splice(pageStart - 1, 1); runMeta.splice(pageStart - 1, 1); }
+    out.push(""); runMeta.push(null); // paragraph break between pages
+    /* The text of a text-layer page is not handed over after every page. Each hand-over re-splits the whole
+       document so far and rebuilds the page, so a 194-page file was split 194 times over a growing document:
+       that was the 65 seconds it took to open, not the extraction. The run is handed over once, when it ends
+       or when a scanned page interrupts it, and the text is exactly what it always was. */
+
   }
-  if (out.length) segments.push({ ocr: false, text: out.join("\n") });
+  flushTextRun();
+  /* A document that had a scanned page has already been showing text while it was being read. Hand the
+     text run that follows the last scanned page over the same way, or those sentences only appear when
+     the player reaches the end of the queue and stops. An all-text document keeps its single hand-over,
+     which is where the speed comes from. */
+  if (ocrPages) soFar();
   cancelOcrBtn.hidden = true;
   await stopOcr();
   const joined = segments.map((sg) => sg.ocr ? sg.text : RAText.fixVisualOrderRtl(sg.text)).join("\n");
