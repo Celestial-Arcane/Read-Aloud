@@ -431,6 +431,294 @@
   // True when the last line of one PDF page and the first line of the next are one sentence
   // cut by the page break: the last line has no end punctuation (and is not a bare page number)
   // and the next line starts with a lowercase letter or a letter of a script without capitals.
+  /* Running headers, running footers and page numbers are furniture, not prose: read aloud they turn
+     every page into "RFC 9110 HTTP Semantics June 2022". They are recognised by where they sit and by
+     how often the same line comes back, never by being short or by containing digits.
+     items: [{ text, y, h, page }] - one entry per text line, y the baseline in PDF points with the
+     origin at the bottom of the page, h the page height, page the page number.
+     Returns { drop: [indices into items], rules: {index: rule} }. Nothing else in the document changes. */
+  var FURNITURE_BAND = 0.15;   // a line this close to the top or bottom edge can be furniture: real running heads and footers sit inside the outer eighth of the page (an A4 footer at 2.5 cm is 12.5% of the height)
+  var FURNITURE_MIN_LINES = 5; // a page with fewer lines than this is not stripped (a title page, a cover)
+  var FURNITURE_MIN_PAGES = 3; // a line has to come back on this many pages before it can be furniture
+  var FURNITURE_SHARE = 0.5;   // ...and on this share of the pages that have lines at all
+  var FURNITURE_HEAD_MAX = 40;
+  var FURNITURE_NARROW = 0.10; // the outer tenth: repetition alone is enough there // a running head that changes per chapter is short; a content line is not
+  function furnitureKey(text) {
+    return String(text || "").toLowerCase()
+      .replace(/\d+/g, "#")          // page numbers, dates, edition numbers: the number is what changes
+      .replace(/\s+/g, " ")
+      .replace(/[\s\u00a0]+/g, " ")
+      .replace(/^[\s\-\u2013\u2014\u00b7\u2022|.,:;]+/, "")
+      .replace(/[\s\-\u2013\u2014\u00b7\u2022|.,:;]+$/, "")
+      .replace(/#+/g, "#")
+      .trim();
+  }
+  /* A line that is nothing but a page number, in any of the shapes real documents use. */
+  function isPageNumber(text) {
+    var t = String(text || "").trim();
+    if (!t) return false;
+    if (/^(page\s*)?#(\s*(of|\/)\s*#)?$/i.test(t.replace(/\d+/g, "#"))) return true;      // 3, Page 3, 3 of 12, 3/12
+    if (/^[\-\u2013\u2014\s]*(page\s*)?#(\s*(of|\/)\s*#)?[\-\u2013\u2014\s]*$/i.test(t.replace(/\d+/g, "#"))) return true; // - 3 -
+    if (/^[ivxlcdm]{1,7}$/i.test(t) && /^[ivxlc]+$/i.test(t.replace(/[ivx]/gi, ""))) return true; // roman numerals i, ii, iv, xii
+    return false;
+  }
+  /* A header or a footer stands alone in the margin; the first line of a column is part of the text block
+     and sits the normal line spacing from the line below it. That gap, not the distance from the page edge,
+     is what separates furniture from content in a two-column paper whose columns start near the top. */
+  var FURNITURE_ISOLATION = 1.5; // the nearest line must be at least this many normal line gaps away
+  function pageLeading(items, page) {
+    var ys = [];
+    for (var i = 0; i < items.length; i++) if (items[i] && items[i].page === page && typeof items[i].y === "number") ys.push(items[i].y);
+    ys.sort(function (a, b) { return b - a; });
+    var gaps = [];
+    for (var j = 1; j < ys.length; j++) { var d = ys[j - 1] - ys[j]; if (d > 1) gaps.push(d); }
+    if (!gaps.length) return 0;
+    gaps.sort(function (a, b) { return a - b; });
+    return gaps[Math.floor(gaps.length / 2)];
+  }
+  /* Nearest line on the same page, computed once per page (sorted by y) instead of a scan per candidate:
+     a document of a few hundred pages has tens of thousands of lines, and the per-candidate scan made this
+     the slowest part of opening one. */
+  function nearestGaps(items) {
+    var byPage = {}, gaps = {};
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || typeof it.y !== "number") continue;
+      (byPage[it.page] = byPage[it.page] || []).push(i);
+    }
+    Object.keys(byPage).forEach(function (pg) {
+      var list = byPage[pg].slice().sort(function (a, b) { return items[b].y - items[a].y; });
+      for (var k = 0; k < list.length; k++) {
+        var up = k > 0 ? items[list[k - 1]].y - items[list[k]].y : Infinity;
+        var dn = k + 1 < list.length ? items[list[k]].y - items[list[k + 1]].y : Infinity;
+        gaps[list[k]] = Math.min(up, dn);
+      }
+    });
+    return gaps;
+  }
+  function isolated(items, idx, page, leading, gaps) {
+    if (!leading) return true;
+    var d = gaps && gaps[idx] !== undefined ? gaps[idx] : Infinity;
+    return d >= leading * FURNITURE_ISOLATION;
+  }
+  /* The text block of a page: the longest run of lines that follow each other at the page's normal line
+     spacing. Lines above or below that run are in the margins, whatever their distance from the edge, which
+     is how a document that prints its header 12 or 19 percent down the page is still recognised. */
+  function blockOutside(items, page, leading) {
+    var idx = [], out = {};
+    for (var i = 0; i < items.length; i++) if (items[i] && items[i].page === page && typeof items[i].y === "number") idx.push(i);
+    if (idx.length < 3 || !leading) return out;
+    idx.sort(function (a, b) { return items[b].y - items[a].y; });
+    var best = 0, bestLen = 0, run = 0;
+    for (var k = 1; k < idx.length; k++) {
+      var gap = items[idx[k - 1]].y - items[idx[k]].y;
+      if (gap <= leading * 1.5) { run++; if (run > bestLen) { bestLen = run; best = k - run; } } else run = 0;
+    }
+    if (bestLen < 2) return out;
+    var first = best, last = best + bestLen;
+    for (var j = 0; j < first; j++) out[idx[j]] = 1;
+    for (var m = last + 1; m < idx.length; m++) out[idx[m]] = 1;
+    return out;
+  }
+  function stripRunningFurniture(items) {
+    var drop = [], rules = {}, groups = {}, pagesSeen = {}, pageCount = 0, i;
+    for (i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || !String(it.text || "").trim()) continue;
+      if (pagesSeen[it.page] === undefined) { pagesSeen[it.page] = 0; pageCount++; }
+      pagesSeen[it.page]++;
+    }
+    /* A page counts only when it has enough lines to have a body. */
+    var bodyPages = {}, bodyCount = 0, pageLines = {};
+    for (i = 0; i < items.length; i++) { var q0 = items[i]; if (q0 && String(q0.text || "").trim()) pageLines[q0.page] = (pageLines[q0.page] || 0) + 1; }
+    Object.keys(pageLines).forEach(function (pg) {
+      bodyPages[pg] = pageLines[pg] >= FURNITURE_MIN_LINES;
+      if (bodyPages[pg]) bodyCount++;
+    });
+    for (i = 0; i < items.length; i++) {
+      var it2 = items[i];
+      if (!it2 || !String(it2.text || "").trim()) continue;
+      if (!bodyPages[it2.page]) continue;
+      var h = it2.h || 0, y = it2.y;
+      if (typeof y !== "number" || !h) continue;
+      if (y > h * FURNITURE_BAND && y < h * (1 - FURNITURE_BAND)) continue; // not in a margin band
+      var key = furnitureKey(it2.text);
+      if (!key) continue;
+      var g = groups[key] || (groups[key] = { pages: {}, count: 0, pagesList: [] });
+      if (g.pages[it2.page] === undefined) { g.pages[it2.page] = 1; g.count++; g.pagesList.push(it2.page); } else g.pages[it2.page]++;
+    }
+    var gaps = nearestGaps(items);
+    var leading = {}, leadPages = {};
+    for (i = 0; i < items.length; i++) {
+      var lp = items[i];
+      if (!lp || leadPages[lp.page] !== undefined) continue;
+      leadPages[lp.page] = 1;
+      leading[lp.page] = pageLeading(items, lp.page);
+    }
+    /* Furniture is the topmost or the bottommost line of its page. A number that stands alone in the middle
+       of a page is a formula, a table cell or a footnote mark, not a page number. */
+    var edgeLine = {}, edgePages = {};
+    for (i = 0; i < items.length; i++) {
+      var e1 = items[i];
+      if (!e1 || !String(e1.text || "").trim() || typeof e1.y !== "number" || edgePages[e1.page] !== undefined) continue;
+      edgePages[e1.page] = 1;
+      var top = -1, bot = -1;
+      for (var q2 = 0; q2 < items.length; q2++) {
+        var e2 = items[q2];
+        if (!e2 || e2.page !== e1.page || !String(e2.text || "").trim() || typeof e2.y !== "number") continue;
+        if (top < 0 || e2.y > items[top].y) top = q2;
+        if (bot < 0 || e2.y < items[bot].y) bot = q2;
+      }
+      /* The first two and the last two lines of the page: a footer with a figure caption below it is still the
+         footer, and the whole-line rules that use this set need the exact same text on half the pages, so the
+         second line is safe here (it is the prefix rule, which looks at the top line only, that is not). */
+      var order = [];
+      for (var q3 = 0; q3 < items.length; q3++) if (items[q3] && items[q3].page === e1.page && String(items[q3].text || "").trim() && typeof items[q3].y === "number") order.push(q3);
+      order.sort(function (a, b) { return items[b].y - items[a].y; });
+      for (var t2 = 0; t2 < 2 && t2 < order.length; t2++) edgeLine[order[t2]] = 1;
+      for (var b2 = 0; b2 < 2 && b2 < order.length; b2++) edgeLine[order[order.length - 1 - b2]] = 1;
+    }
+    /* Page numbers are dropped as a class: once three pages of the document carry a bare number in a margin,
+       a bare number in a margin is that document's page number, even on the one page where it is split off
+       from the rest of the footer and stands alone. */
+    var numberPages = {}, numberPageCount = 0;
+    for (i = 0; i < items.length; i++) {
+      var np = items[i];
+      if (!np || !String(np.text || "").trim() || !bodyPages[np.page]) continue;
+      if (typeof np.y !== "number" || !np.h) continue;
+      if (np.y > np.h * FURNITURE_BAND && np.y < np.h * (1 - FURNITURE_BAND)) continue;
+      if (!isPageNumber(np.text)) continue;
+      if (!edgeLine[i]) continue; /* a lone number mid-page is a formula or a table cell, not a page number */
+      if (!isolated(items, i, np.page, leading[np.page], gaps)) continue;
+      if (numberPages[np.page] === undefined) { numberPages[np.page] = 1; numberPageCount++; }
+    }
+    /* A line can be part of the same furniture and still be laid out as its own line on one page (a header
+       split in two, a footer split from its page number). Such a fragment is dropped when it is a piece of a
+       line that repeats on enough pages: it has to be at least eight characters, so a stray "5" or "iv" in
+       the margin of one page is not enough to match a running head. */
+    var frequent = [];
+    Object.keys(groups).forEach(function (k) { var g = groups[k]; if (g.count >= FURNITURE_MIN_PAGES && g.count >= bodyCount * FURNITURE_SHARE) frequent.push(k); });
+    var outside3 = {}, blockPages = {};
+    for (i = 0; i < items.length; i++) {
+      var bp = items[i];
+      if (!bp || blockPages[bp.page] !== undefined) continue;
+      blockPages[bp.page] = 1;
+      var bo = blockOutside(items, bp.page, leading[bp.page]);
+      Object.keys(bo).forEach(function (k) { outside3[k] = 1; });
+    }
+    for (i = 0; i < items.length; i++) {
+      var it3 = items[i];
+      if (!it3 || !String(it3.text || "").trim()) continue;
+      if (!bodyPages[it3.page]) continue;
+      var h3 = it3.h || 0, y3 = it3.y;
+      if (typeof y3 !== "number" || !h3) continue;
+      if (!edgeLine[i]) continue; /* only the first or the last line of a page can be running furniture */
+      var outside = outside3[i];
+      var inBand = y3 <= h3 * FURNITURE_BAND || y3 >= h3 * (1 - FURNITURE_BAND);
+      if (!outside && !inBand) continue;
+      var k3 = furnitureKey(it3.text);
+      /* A line that is part of a text block is normally left alone; that is what keeps a column heading near
+         the top of a page. In the outer tenth of the page, though, a line that comes back on half the pages
+         with the same words is the running head even when the body starts close under it, which is how a
+         tightly set book prints "Introduction 2" a few points above the first line. */
+      var inNarrow = y3 < h3 * (FURNITURE_NARROW) || y3 > h3 * (1 - FURNITURE_NARROW);
+      if (!outside && !isolated(items, i, it3.page, leading[it3.page], gaps) && !inNarrow) continue;
+      var g3 = groups[k3];
+      if (!g3) continue;
+      var text3 = String(it3.text).trim();
+      var pn3 = isPageNumber(text3);
+      /* A piece of the furniture counts as furniture when it is a prefix or a suffix of a line that repeats:
+         a header split into "RFC 9110 HTTP Semantics" and "June 2022", a footer split from its page number. */
+      var frag = false, fragMin = pn3 ? 4 : 8;
+      if (k3.length >= fragMin) {
+        for (var fi = 0; fi < frequent.length && !frag; fi++) {
+          var f = frequent[fi];
+          if (f === k3) continue;
+          if (f.indexOf(k3) === 0 || k3.indexOf(f) === 0) frag = true;
+          else if (f.length >= fragMin && f.slice(-k3.length) === k3) frag = true;
+        }
+      }
+      /* Only a page number may be matched as a fragment. A general fragment rule was tried on a two-column
+         paper and it ate section headings ("3.2 Attention", "5.4 Regularization") and a footnote, because a
+         short heading at the top of a column is a prefix of nothing that repeats but still looks like a
+         fragment of one; a wrong drop costs the reader a line of the document, so the rule stays narrow. */
+      if (pn3) {
+        if (numberPageCount >= FURNITURE_MIN_PAGES || frag) { drop.push(i); rules[i] = "page-number"; }
+        continue;
+      }
+      /* The key has to contain a word: a bare number that repeats in a margin is not a running head, it is a
+         piece of a page number or a reference fragment that happens to end in a year. */
+      var hasWord = /[a-z]/.test(k3);
+      if (hasWord && g3.count >= FURNITURE_MIN_PAGES && g3.count >= bodyCount * FURNITURE_SHARE) { drop.push(i); rules[i] = "running"; continue; }
+      /* A running head that changes per chapter never reaches the share above, but it does come back on
+         several pages in a row and it is short. A content line that repeats on three pages in a row and is
+         short enough to be a running head is not something these documents contain; the band and the
+         length are what keep a real sentence out of this rule. */
+      if (hasWord && text3.length <= FURNITURE_HEAD_MAX && g3.pagesList.length >= FURNITURE_MIN_PAGES) {
+        var list = g3.pagesList.slice().sort(function (a, b) { return a - b; });
+        var run = 1, best = 1;
+        for (var z = 1; z < list.length; z++) { run = (list[z] === list[z - 1] + 1) ? run + 1 : 1; if (run > best) best = run; }
+        if (best >= FURNITURE_MIN_PAGES) { drop.push(i); rules[i] = "running-head"; }
+      }
+    }
+    /* A running head sometimes shares its line with the start of the text ("Introduction 3 1.1 Coverage"), so
+       there is no whole line to drop. Its words are the same on every page and they sit at the front of one of
+       the first two lines, or at the back of one of the last two: strip that repeated run of words and keep
+       whatever follows. Done on the text of those few lines, so it costs one pass per page, not a word map. */
+    var replace = {};
+    (function () {
+      var cand = [], seenPage = {};
+      for (var e = 0; e < items.length; e++) {
+        if (!bodyPages[items[e] && items[e].page] || !String((items[e] || {}).text || "").trim()) continue;
+        if (!seenPage[items[e].page]) seenPage[items[e].page] = [];
+        seenPage[items[e].page].push(e);
+      }
+      Object.keys(seenPage).forEach(function (pg) {
+        var list = seenPage[pg].slice().sort(function (a, b) { return items[b].y - items[a].y; });
+        /* Only the front of the page: a footer that shares its line with text is already caught by the whole-line
+           rule, and stripping the end of the last lines was tried on a real document and took the tail of body
+           sentences with it ("ordinary prose." off the end of six lines), so the back is not done at all. */
+        /* Only the topmost line. A second line is where the body starts, and a body line whose digits vary per
+           page ("Body line 4 of page 3") masks to the same key on every page, so a rule that looks at the
+           second line strips real text. Tried, caught by a test, removed. */
+        if (list.length) cand.push({ i: list[0], front: true });
+      });
+      var mask = function (w) { return String(w).toLowerCase().replace(/\d+/g, "#"); };
+      var words = function (t) { return String(t).trim().split(/\s+/); };
+      var counts = {};
+      cand.forEach(function (c) {
+        var ws = words(items[c.i].text);
+        /* A running head can be one word: a book that prints "Introduction" at the top of every page of a
+           chapter and its page number on the next line. One word is only allowed when it is long enough not
+           to be an article or a stray token, and it still has to repeat on half the pages. */
+        var top = Math.min(8, ws.length);
+        for (var n = 1; n <= top; n++) {
+          var run = c.front ? ws.slice(0, n) : ws.slice(ws.length - n);
+          var key = (c.front ? "f:" : "b:") + run.map(mask).join(" ");
+          if (key.length < (n === 1 ? 12 : 10)) continue;
+          var g = counts[key] || (counts[key] = { pages: {}, count: 0, n: n, front: c.front });
+          if (g.pages[items[c.i].page] === undefined) { g.pages[items[c.i].page] = 1; g.count++; }
+        }
+      });
+      Object.keys(counts).forEach(function (key) {
+        var g = counts[key];
+        if (g.count < FURNITURE_MIN_PAGES || g.count < bodyCount * FURNITURE_SHARE) return;
+        cand.forEach(function (c) {
+          if (c.front !== g.front || replace[c.i] !== undefined) return;
+          var ws = words(items[c.i].text);
+          if (ws.length < g.n) return;
+          var run = g.front ? ws.slice(0, g.n) : ws.slice(ws.length - g.n);
+          if ((g.front ? "f:" : "b:") + run.map(mask).join(" ") !== key) return;
+          var rest = g.front ? ws.slice(g.n).join(" ") : ws.slice(0, ws.length - g.n).join(" ");
+          if (!rest) { drop.push(c.i); rules[c.i] = "running-head"; return; } /* the whole line was the head */
+          replace[c.i] = rest;
+        });
+      });
+    })();
+    var seen = {}, uniq = [];
+    for (var d2 = 0; d2 < drop.length; d2++) if (!seen[drop[d2]]) { seen[drop[d2]] = 1; uniq.push(drop[d2]); }
+    return { drop: uniq, rules: rules, replace: replace };
+  }
   function continuesAcrossPages(prev, next) {
     prev = (prev || "").trim(); next = (next || "").trim();
     if (!prev || !next) return false;
@@ -1032,6 +1320,9 @@
     fixVisualOrderRtl: fixVisualOrderRtl,
     fixLamAlefOrder: fixLamAlefOrder,
     continuesAcrossPages: continuesAcrossPages,
+    stripRunningFurniture: stripRunningFurniture,
+    furnitureKey: furnitureKey,
+    isPageNumber: isPageNumber,
     foldMarks: foldMarks,
     lineFromItems: lineFromItems,
     normalizeWhitespace: normalizeWhitespace,
