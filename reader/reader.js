@@ -707,10 +707,15 @@ function applyProgressive() {
   if (!t || t.length <= pr.applied) return;
   const st = engine.getState();
   const next = RAText.splitIntoSentences(t);
-  if (!next.length || next.length <= sentences.length) { pr.applied = t.length; return; }
+  /* The last sentence of a text that is still arriving is open: the next page can extend it, or run
+     straight into it, so queueing it now would speak half a sentence and never speak the rest. It is
+     held back until the text is complete, which keeps everything already queued a strict prefix of the
+     list that comes next. */
+  const ready = pr.final ? next : next.slice(0, -1);
+  if (!ready.length || ready.length <= sentences.length) { pr.applied = t.length; return; }
   const had = sentences.length;
-  const delta = next.slice(had);
-  sentences = next;
+  const delta = ready.slice(had);
+  sentences = ready;
   if (!had) {
     renderSentences();
     engine.load(sentences, 0);
@@ -803,7 +808,7 @@ async function handleFile(file) {
     if (startedEarly) {
       const full = RAText.splitIntoSentences(text);
       applyDetectedLanguage(text, file.name);
-      if (full.length > sentences.length) { progressive.text = text; progressive.applied = 0; }
+      if (full.length > sentences.length) { progressive.text = text; progressive.applied = 0; progressive.final = true; applyProgressive(); }
       else progressive = null;
       setFileStatus(`Loaded ${file.name}: ${sentences.length} sentences so far, more still being recognised.`, `Loaded ${shortName(file.name)}: ${sentences.length} sentences so far.`);
       try { window.dispatchEvent(new CustomEvent("ra-doc-loaded")); } catch (e) {}
