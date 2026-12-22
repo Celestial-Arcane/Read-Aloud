@@ -717,6 +717,9 @@ function applyProgressive() {
   } else {
     appendSentences(had);
     engine.append(delta); // grows the queue; nothing that is playing is touched
+    /* The queue ran dry while more pages were still being recognised: if the reader was playing
+       because the user asked it to, carry on into the new sentences. */
+    if (userWantsPlayback && engine.getState().state === "idle") engine.play();
   }
   setTransportEnabled(true);
   pr.applied = t.length;
@@ -851,6 +854,7 @@ function resetDocument() {
   sentenceEls = [];
   currentFileKey = null;
   textView.innerHTML = "";
+  userWantsPlayback = false;
   engine.stop();
   engine.load([], 0);
   setTransportEnabled(false);
@@ -1012,19 +1016,24 @@ function setTransportEnabled(on) {
 }
 setTransportEnabled(false);
 
+/* Whether the reader should be playing, as the user last asked: set when Play or Resume is pressed,
+   cleared when Pause or Stop is pressed and when a new document is loaded. Text arriving later
+   resumes playback only while this is still true, so a reader that was stopped stays stopped. */
+let userWantsPlayback = false;
 // Single stateful transport toggle (Play / Pause / Resume in one button).
 // Mode, label and icon are synced from engine state in updateProgress().
 document.getElementById("play-toggle").addEventListener("click", () => {
   const stNow = engine.getState();
-  if (stNow.state === "speaking") { engine.pause(); return; }
-  if (stNow.state === "paused") { if (playbackAllowed()) engine.resume(); return; } // gated like old Play: unavailable voice blocks with the notice, never switches voice
+  if (stNow.state === "speaking") { userWantsPlayback = false; engine.pause(); return; }
+  if (stNow.state === "paused") { if (playbackAllowed()) { userWantsPlayback = true; engine.resume(); } return; } // gated like old Play: unavailable voice blocks with the notice, never switches voice
   if (!sentences.length) return; // no document loaded yet: nothing to play
   if (!playbackAllowed()) return;
   lastSpeechError = null; lastSpeechMessage = null;
   if (truncatedAt >= 0 && stNow.state === "idle") { const k = truncatedAt; truncatedAt = -1; clearMark(); engine.load(sentences, k); }
+  userWantsPlayback = true;
   engine.play();
 });
-function stopPlayback() { lastSpeechError = null; engine.stop(); updateProgress(engine.getState()); }
+function stopPlayback() { lastSpeechError = null; userWantsPlayback = false; engine.stop(); updateProgress(engine.getState()); }
 document.getElementById("stop").addEventListener("click", stopPlayback);
 // Compact layout: icon-only transport buttons keep their names for screen readers;
 // the Settings button shows or hides the language/speed/pitch/voice rows.
