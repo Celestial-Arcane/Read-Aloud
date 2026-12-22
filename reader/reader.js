@@ -650,7 +650,10 @@ function updateProgress(st) {
     if (lbl) lbl.textContent = cap;
   }
   const stopBtn = document.getElementById("stop");
-  if (stopBtn) stopBtn.disabled = st.state === "idle";
+  /* Stop stays available while the reader is waiting for the rest of a scan: the drained moment is
+     exactly when a user would want to cancel the resume, so it must not be the one moment Stop is
+     disabled. It goes back to disabled once nothing is playing and nothing is wanted. */
+  if (stopBtn) stopBtn.disabled = st.state === "idle" && !userWantsPlayback;
   if (controls) controls.dataset.state = st.state;
   progressEl.removeAttribute("title");
   if (st.state === "idle" && lastSpeechError) {
