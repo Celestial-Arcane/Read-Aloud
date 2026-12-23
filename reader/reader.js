@@ -707,11 +707,13 @@ let lastOcrPages = 0;
    Nothing is re-rendered while a sentence is being spoken - the waiting text is applied on a pause, a
    stop or the end - so a long recognition never interrupts playback. */
 let progressive = null;
-/* True when the text ends where a sentence ends: punctuation, then optional closing quotes or
-   brackets and whitespace. A page that stops mid-sentence is not a clean boundary, and the splitter is
-   given the whole text in that case, because only a whole-text split can join the two halves. */
-function endsAtSentenceBoundary(s) {
-  return /[.!?\u2026][\"\'\u201d\u2019)\]]*\s*$/.test(s);
+/* True when the seam between the text already split and the new text is a blank line, which is the one
+   place the splitter is guaranteed to break a sentence whatever follows it. A final full stop is not
+   enough: "We spoke with Dr." is a whole sentence on its own and two words inside "Dr. Smith" once the
+   next page arrives, so cutting there would make the reader say "Dr." and start again. */
+function seamIsParagraphBreak(prev, t) {
+  if (!prev || !prev.endsWith("\n")) return false;
+  return /^[ \t]*\n/.test(t.slice(prev.length));
 }
 function applyProgressive() {
   if (!progressive) return;
@@ -724,7 +726,7 @@ function applyProgressive() {
      and the new text still extends it. Everything else is split whole, once. Either way the splitter
      never sees the settled prefix again. */
   let next = null, added = null;
-  const cleanBoundary = pr.splitAt > 0 && t.startsWith(pr.seen) && endsAtSentenceBoundary(pr.seen);
+  const cleanBoundary = pr.splitAt > 0 && t.startsWith(pr.seen) && seamIsParagraphBreak(pr.seen, t);
   if (cleanBoundary && sentences.length) {
     const slice = t.slice(pr.splitAt);
     added = slice.trim() ? RAText.splitIntoSentences(slice) : [];
