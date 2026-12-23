@@ -593,6 +593,10 @@ function clearMark() {
 
 function playFullFrom(i) {
   if (truncatedAt >= 0) { truncatedAt = -1; clearMark(); engine.load(sentences, i); }
+  /* Reading from a sentence - by click, by Enter/Space on it, or from the word menu - is the user
+     asking to be read to, exactly like Play: record it, so text that arrives later carries on. */
+  userWantsPlayback = true;
+  lastSpeechError = null; lastSpeechMessage = null;
   engine.play(i);
 }
 
@@ -625,6 +629,7 @@ function readFromWord(i, off) {
   truncatedAt = i;
   markFrom(i, start);
   engine.load(queue, i);
+  userWantsPlayback = true; // reading from a word is a request to be read to, like Play
   engine.play(); // load already positioned at the first part of sentence i
 }
 
@@ -722,7 +727,7 @@ function applyProgressive() {
     engine.append(delta); // grows the queue; nothing that is playing is touched
     /* The queue ran dry while more pages were still being recognised: if the reader was playing
        because the user asked it to, carry on into the new sentences. */
-    if (userWantsPlayback && engine.getState().state === "idle") engine.play();
+    if (userWantsPlayback && !lastSpeechError && engine.getState().state === "idle") engine.play();
   }
   setTransportEnabled(true);
   pr.applied = t.length;
@@ -1025,7 +1030,7 @@ setTransportEnabled(false);
 let userWantsPlayback = false;
 // Single stateful transport toggle (Play / Pause / Resume in one button).
 // Mode, label and icon are synced from engine state in updateProgress().
-document.getElementById("play-toggle").addEventListener("click", () => {
+function togglePlayback() {
   const stNow = engine.getState();
   if (stNow.state === "speaking") { userWantsPlayback = false; engine.pause(); return; }
   if (stNow.state === "paused") { if (playbackAllowed()) { userWantsPlayback = true; engine.resume(); } return; } // gated like old Play: unavailable voice blocks with the notice, never switches voice
@@ -1035,7 +1040,10 @@ document.getElementById("play-toggle").addEventListener("click", () => {
   if (truncatedAt >= 0 && stNow.state === "idle") { const k = truncatedAt; truncatedAt = -1; clearMark(); engine.load(sentences, k); }
   userWantsPlayback = true;
   engine.play();
-});
+}
+// Every play/pause/resume request goes through here, the Space key included, so the record of what
+// the user asked for stays true whichever control they used.
+document.getElementById("play-toggle").addEventListener("click", togglePlayback);
 function stopPlayback() { lastSpeechError = null; userWantsPlayback = false; engine.stop(); updateProgress(engine.getState()); }
 document.getElementById("stop").addEventListener("click", stopPlayback);
 // Compact layout: icon-only transport buttons keep their names for screen readers;
@@ -1079,10 +1087,7 @@ document.addEventListener("keydown", (e) => {
   if ((e.key === " " || e.key === "Spacebar" || e.key === "Enter") && (tag === "BUTTON" || tag === "A")) return;
   if (e.key === " " || e.key === "Spacebar") {
     e.preventDefault();
-    const st = engine.getState ? engine.getState() : { state: "idle" };
-    if (st.state === "speaking") engine.pause();
-    else if (st.state === "paused") engine.resume();
-    else if (playbackAllowed() && sentences.length) { lastSpeechError = null; engine.play(); }
+    togglePlayback(); // the toolbar's path, so Space counts as the user's intent too
   } else if (e.key === "ArrowLeft") { e.preventDefault(); engine.prev(); }
   else if (e.key === "ArrowRight") { e.preventDefault(); engine.next(); }
   else if (e.key === "Escape") { stopPlayback(); }
@@ -1132,7 +1137,7 @@ engine.on("end", (st) => {
 });
 engine.on("voiceError", (e) => {
   // The voice itself failed (Piper). Keep its cause even when the failure superseded its own utterance.
-  if (e && e.error === "piper-failed") { lastSpeechError = "piper-failed"; lastSpeechMessage = e.message || null; }
+  if (e && e.error === "piper-failed") { lastSpeechError = "piper-failed"; lastSpeechMessage = e.message || null; userWantsPlayback = false; }
 });
 engine.on("error", (e) => {
   // A Piper voice fails with its own cause. A generic native error can arrive after it (the shim keeps a
@@ -1140,6 +1145,9 @@ engine.on("error", (e) => {
   if (lastSpeechError === "piper-failed" && e.error !== "piper-failed") { updateProgress(e.state || engine.getState()); return; }
   lastSpeechError = e.error || "unknown";
   lastSpeechMessage = e.error === "piper-failed" ? (e.message || null) : null;
+  /* A voice that failed is not a queue that ran dry: end the intent here, so the next page of text
+     cannot retry playback into the same error. Pressing Play again asks for it afresh. */
+  userWantsPlayback = false;
   const cur = voiceChoice().voice;
   if (cur && cur.localService === false && e.error !== "piper-failed") {
     connNote = "The online voice stopped (connection problem or the voice service is unavailable). Position kept: " +
