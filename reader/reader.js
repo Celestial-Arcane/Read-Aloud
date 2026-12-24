@@ -697,7 +697,7 @@ function updateProgress(st) {
     if (Math.abs(delta) > 4) window.scrollBy({ top: delta, behavior: "smooth" });
   }
   if (st.state !== "idle" && sentences.length) scheduleSavePosition(hi);
-  if (progressive && st.state !== "speaking") applyProgressive();
+  if (progressive && st.state !== "speaking") { applyPendingProgressive(); applyProgressive(); }
 }
 
 let loadToken = 0;
@@ -714,6 +714,38 @@ let progressive = null;
 function seamIsParagraphBreak(prev, t) {
   if (!prev || !prev.endsWith("\n")) return false;
   return /^[ \t]*\n/.test(t.slice(prev.length));
+}
+/* Replace the sentence list with a split of the whole text that has been waiting for a pause.
+   The reader may already be speaking what the new split joins into a longer sentence ("We spoke with
+   Dr." becoming "We spoke with Dr. Smith before lunch."), so the list is swapped only when nothing is
+   speaking, and the playhead is carried over by matching the sentence text rather than the index. */
+function applyPendingProgressive() {
+  const pr = progressive;
+  if (!pr || !pr.pending || pr.token !== loadToken) return;
+  if (engine.getState().state === "speaking") return; // wait for the pause: never swap under a voice
+  const next = pr.pending;
+  pr.pending = null;
+  const st = engine.getState();
+  const at = typeof st.sentenceIndex === "number" ? st.sentenceIndex : (st.index || 0);
+  const wasText = sentences[at] || null;
+  sentences = next;
+  /* Carry the playhead by text, preferring the same index: a document can repeat a sentence word for
+     word, and jumping to the first textual match would take the reader backwards. */
+  let idx = Math.min(at, sentences.length - 1);
+  if (wasText) {
+    if (sentences[at] === wasText) idx = at;
+    else {
+      let found = sentences.indexOf(wasText, at);
+      if (found < 0) found = sentences.lastIndexOf(wasText, Math.max(0, at - 1));
+      if (found >= 0) idx = found;
+    }
+  }
+  if (idx < 0) idx = 0;
+  renderSentences();
+  engine.load(sentences, idx);
+  setTransportEnabled(true);
+  if (userWantsPlayback && !lastSpeechError) engine.play();
+  updateProgress(engine.getState());
 }
 function applyProgressive() {
   if (!progressive) return;
@@ -733,6 +765,17 @@ function applyProgressive() {
     next = sentences.concat(added);
   } else {
     next = RAText.splitIntoSentences(t);
+  }
+  /* The whole-text split rewrites sentences that were already handed to the reader (the fallback case,
+     and the page edge that joins "Dr." to the next word). Those cannot be appended: hold the new list
+     and swap it at the next pause. */
+  const rewrites = sentences.length > 0 && !cleanBoundary &&
+    next.slice(0, Math.min(next.length, sentences.length)).some((x, i) => x !== sentences[i]);
+  if (rewrites) {
+    pr.pending = next;
+    pr.applied = t.length; pr.seen = t; pr.splitAt = t.length;
+    applyPendingProgressive();
+    return;
   }
   if (!next.length || next.length <= sentences.length) { pr.applied = t.length; pr.seen = t; pr.splitAt = t.length; return; }
   const had = sentences.length;
@@ -823,7 +866,7 @@ async function handleFile(file) {
     const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
     const isHtml = /\.html?$/i.test(file.name) || file.type === "text/html";
     lastOcrPages = 0;
-    progressive = { token: token, text: "", applied: 0, seen: "", splitAt: 0 };
+    progressive = { token: token, text: "", applied: 0, seen: "", splitAt: 0, pending: null };
     const onPartial = (t) => { if (token !== loadToken) return; progressive.text = t; applyProgressive(); };
     const text = isPdf ? await extractPdfText(file, token, onPartial) : isHtml ? await extractHtmlText(file) : await extractTxtText(file);
     if (token !== loadToken) { progressive = null; return; } // replaced or cancelled while loading
