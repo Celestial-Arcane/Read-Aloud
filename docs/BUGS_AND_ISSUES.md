@@ -16,6 +16,9 @@ Fixed in Cycle 4 (2026-11-25, found by a full autonomous code review; shipped in
 - B11 (medium) The online-voice opt-in could not be revoked: no UI, and the store could not record false. Fix: a "Disallow online voices" button while the opt-in is active; revoking hides online voices, clears a saved online voice, stops playback when no local fallback exists, re-blocks behind the gate, and persists (with the B10 store fix). Verified: Firefox ESR 153.8 e2e runs blocked -> opted in -> revoked -> blocked again -> re-opted in, with real audio after.
 - B12 (low) Web-page reading blipped sentence 1 before jumping to a saved resume position. Fix: the saved position is looked up before playback starts. Verified: Chromium 160 + Brave 1.78.102 B3 web-resume scenario and the Firefox message-flow seeded reload/resume check stay green.
 
+Open (noted 2026-12-25, not started):
+- The last synthesized piece of each chunk is the only unguarded break in the audio chain. piper/shim.js splitClause cuts every utterance at 45 characters, preferring a comma, semicolon, colon or spaced dash, then a conjunction, then the last space that does not leave a determiner, preposition or auxiliary - every cut except the final remainder, which is pushed as whatever is left. So a chunk can still end its last piece on a bare word. Guarding that remainder inside splitClause, by choosing a shorter last piece rather than pushing the rest, is a separate lever from the 260-character chunk cut and may make some of the chunk-level work unnecessary. Cost to check first: one more synthesis call per affected chunk, and a shorter piece changes the prefetch pattern.
+
 Open (from audit 2026-11-25):
 - B8 (low) Keyboard/a11y gaps on sentence spans and control bar. Closed in Cycle 3: sentences focusable with button role and Enter/Space seek; control bar toolbar role + aria-live progress. Verified in Chromium 160 and Brave 1.78.102 e2e.
 
