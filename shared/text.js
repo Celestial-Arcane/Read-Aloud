@@ -258,6 +258,42 @@
    * Group sentences into utterance-sized chunks. speechSynthesis on some
    * platforms truncates very long utterances, so cap each chunk.
    */
+  /* Where to cut an over-long sentence. The first choice is the last space before the cap, as before.
+     If the word before that space would leave the chunk ending on a determiner, a preposition or an
+     auxiliary, the pause lands in the middle of a phrase ("...the first rank is | reached"), so the cut
+     moves back to the previous space, or forward to the next one when going back would leave a chunk
+     below the floor. The cut never passes the cap and never moves more than 24 characters either way;
+     when neither move is possible the original cut stands, so the worst case is the old chunking. */
+  var CHUNK_FLOOR = 150, CHUNK_SHIFT = 24;
+  var CUT_TAIL_WORDS = { the:1, a:1, an:1, this:1, that:1, these:1, those:1, my:1, your:1, his:1, her:1,
+    its:1, our:1, their:1, some:1, any:1, no:1, every:1, each:1, either:1, neither:1, such:1, another:1,
+    many:1, much:1, few:1, several:1, all:1, both:1, half:1,
+    of:1, in:1, on:1, at:1, to:1, for:1, with:1, by:1, from:1, into:1, about:1, over:1, under:1,
+    between:1, through:1, during:1, without:1, within:1, upon:1, across:1, against:1, among:1,
+    around:1, behind:1, toward:1, towards:1, per:1, via:1, than:1, as:1,
+    is:1, are:1, was:1, were:1, be:1, been:1, being:1, am:1, has:1, have:1, had:1, having:1,
+    do:1, does:1, did:1, will:1, would:1, shall:1, should:1, can:1, could:1, may:1, might:1, must:1, ought:1 };
+  function lastWordBefore(text, at) {
+    var head = text.slice(0, at).replace(/\s+$/, "");
+    var i = head.lastIndexOf(" ");
+    return head.slice(i + 1).replace(/[^A-Za-z'\u2019-]/g, "").toLowerCase();
+  }
+  function chooseCut(text, cap) {
+    var cut = text.lastIndexOf(" ", cap);
+    if (cut <= 0) return cut;
+    /* Step back over a run of words that would strand a phrase, while the whole move stays inside the
+       budget: one step can land on another preposition ("in", "to"), which is the same fault again. */
+    var at = cut;
+    while (CUT_TAIL_WORDS[lastWordBefore(text, at)]) {
+      var back = text.lastIndexOf(" ", at - 1);
+      if (!(back > 0 && back >= CHUNK_FLOOR && cut - back <= CHUNK_SHIFT)) break;
+      at = back;
+    }
+    if (at !== cut) return at;
+    var fwd = text.indexOf(" ", cut + 1);
+    if (fwd > 0 && fwd <= cap && fwd - cut <= CHUNK_SHIFT) return fwd;
+    return cut;
+  }
   function chunkSentences(sentences, maxChars) {
     var cap = maxChars || 260;
     var chunks = [];
@@ -268,7 +304,7 @@
         // Hard-split an overlong sentence at the last space before the cap.
         var rest = s;
         while (rest.length > cap) {
-          var cut = rest.lastIndexOf(" ", cap);
+          var cut = chooseCut(rest, cap);
           if (cut <= 0) cut = cap;
           if (current) { chunks.push(current); current = ""; }
           chunks.push(rest.slice(0, cut).trim());
