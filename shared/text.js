@@ -279,6 +279,12 @@
     return head.slice(i + 1).replace(/[^A-Za-z'\u2019-]/g, "").toLowerCase();
   }
   function chooseCut(text, cap) {
+    /* A clause mark inside the window is the best place to break: the last piece of the chunk then ends
+       on punctuation and keeps its continuation intonation instead of ending on a bare word. Falls
+       through to the word-edge rule when the window holds no clause mark at or above the floor. */
+    var best = -1, m, head = text.slice(0, cap + 1), re = /[,;:\u2013\u2014]\s/g;
+    while ((m = re.exec(head))) { var k = m.index + 1; if (k >= CHUNK_FLOOR && k <= cap) best = k; }
+    if (best > 0) return best;
     var cut = text.lastIndexOf(" ", cap);
     if (cut <= 0) return cut;
     /* Step back over a run of words that would strand a phrase, while the whole move stays inside the
