@@ -226,3 +226,19 @@ test("re-applying the same voice, rate or pitch while speaking does not repeat t
   engine.setRate(1.5);
   assert.equal(synth.spoken.length, 3, "a real rate change still applies");
 });
+
+test("a piper voice failure reports its own message instead of throwing", async () => {
+  const synth = makeMockSynth();
+  synth.speak = function (utter) {
+    setImmediate(() => utter.onerror && utter.onerror({ error: "piper-failed", message: "the voice is not downloaded" }));
+  };
+  globalThis.speechSynthesis = synth;
+  const engine = RATTS.createEngine({});
+  const seen = [];
+  engine.on("voiceError", (d) => seen.push(d));
+  engine.load(["one sentence."]);
+  engine.play(0);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].message, "the voice is not downloaded");
+});
