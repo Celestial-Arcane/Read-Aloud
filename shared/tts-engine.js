@@ -49,6 +49,7 @@
     var UtterCtor = null;        // set by useSynth (page-side Piper proxy); null = the browser's own
     var sentences = [];
     var index = 0;               // index of the sentence being spoken / next to speak
+    var utterSeq = 0;
     var state = "idle";          // idle | speaking | paused
     var sentenceMap = [];        // queue index -> original sentence index
     var currentUtter = null;     // retained so Chrome cannot GC a live utterance
@@ -84,6 +85,7 @@
     }
 
     function speakCurrent() {
+      var mySeq = ++utterSeq;
       if (index >= sentences.length) {
         disarmWatchdog(); // natural completion: no live utterance to watch (B16)
         state = "idle";
@@ -164,6 +166,7 @@
     function splitLong(sentence) { return splitLongSentence(sentence, MAX_UTTERANCE, "clause"); }
 
     function load(newSentences, startIndex) {
+      try { if (synth && typeof synth.release === "function") synth.release(); } catch (e) {}
       stopInternal();
       var raw = (newSentences || []).slice();
       sentences = [];
