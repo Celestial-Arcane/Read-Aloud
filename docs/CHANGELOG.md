@@ -1,3 +1,8 @@
+## 1.0.64 (2026-12-26) - A voice failure says what went wrong
+
+- Reader: when a Piper voice failed, the reader's own error handler threw before it could report the cause, because it referred to two variables that were never declared anywhere in the file. What the user saw was the handler's own exception, "mySeq is not defined", instead of the message that says what is wrong with the voice and what to do about it. Both variables are now declared, one per utterance, and the handler reports the real message. Nothing about how anything sounds changes.
+- Tests: a new unit test makes a Piper voice failure fire and asserts that the message reaches the error report. It fails on 1.0.63, where the handler throws and the message never arrives (1 of 13 in the engine test file), and it passes on this build, where the suite is 179 of 179.
+
 ## 1.0.63 (2026-12-26) - A long sentence breaks at a comma when one is in reach
 
 - Reader: a sentence longer than the 260-character cap is spoken in pieces, and the cut inside it used to fall wherever the last space before the cap happened to be. 1.0.62 stopped that space from stranding a determiner, a preposition or an auxiliary; this release puts the break at a clause mark when the sentence has one, a comma, semicolon, colon or spaced dash at or after the 150-character floor. The last piece of the chunk then ends on punctuation, which the voice reads with continuation intonation instead of a fall.
