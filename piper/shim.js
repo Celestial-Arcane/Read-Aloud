@@ -140,6 +140,7 @@
         };
         document.addEventListener("visibilitychange", h);
       }
+      window.addEventListener("pagehide", function () { try { piperDispose(); } catch (e) {} });
       window.addEventListener("ra-doc-loaded", function () {
         if (document.visibilityState !== "visible") { armVisiblePreload(); return; }
         try { doPreload(); } catch (e) {}
@@ -312,6 +313,10 @@
   }
   /* Prototype (lean57): true abort. A synthesis already running in the worker cannot be interrupted, so cancel terminates the worker; the next job starts a new one and reloads the stored model. */
   window.__shimAbort = function () { epoch++; running = false; runJob = null; };
+  /* Abandon in-flight work but keep the worker and its loaded session: a document change or a Stop must not
+     cost the model load again (measured at about 2.5 s). The worker's reply to an abandoned job is ignored
+     because its callback is gone. */
+  function dropWork() { if (running) { epoch++; running = false; runJob = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { try { w[k].rej(new Error("stale")); } catch (e) {} }); P.pf.aborted = (P.pf.aborted || 0) + 1; ev("drop-work"); }
   function abortRunning() { if (!running) return; epoch++; running = false; runJob = null; if (worker) { try { worker.terminate(); } catch (e) {} worker = null; } var w = wcb; wcb = {}; Object.keys(w).forEach(function (k) { w[k].rej(new Error("stale")); }); sessions = {}; P.pf.aborted = (P.pf.aborted || 0) + 1; ev("abort-running"); }
   function killPending() { var w = waiting; waiting = []; w.forEach(function (j) { j.rej(new Error("stale")); }); P.pf.skipped = (P.pf.skipped || 0) + w.length; }
   /* A release has to be a clean stop, not a silent one: the same teardown cancel performs, so a
@@ -360,6 +365,7 @@
     getVoices: function () { return native.getVoices().concat(PV); },
     speak: function (u) {
       if (!u.voice || !u.voice.piperId) { waitStop(); UI.disposeIfPiperUnused(); return native.speak(toNative(u)); } UI.setName(u.voice.name);
+      if (worker && lastVoice && u.voice && lastVoice.piperId && u.voice.piperId && lastVoice.piperId !== u.voice.piperId) { try { piperDispose(); } catch (e) {} }
       lastVoice = u.voice; awaitingGet = true; pendingPf = null; var my = ++gen; var parts = expandTexts([u.text]); cur = { u: u, my: my, src: null, parts: parts, idx: 0, resumeChunk: null }; waitStart(my); var t0 = performance.now(); ev("speak", u.text.slice(0, 30) + "|r=" + u.rate);
       var terminal = false, started = false, staleCounted = false, expectedIdx = 0;
       function markStale() { if (!staleCounted) { staleCounted = true; P.lifecycle.staleChunkDropped++; } }
@@ -396,7 +402,7 @@
     prefetch: prefetch, prefetchAhead: prefetchAhead, lookahead: LOOKAHEAD,
     __dbg: { cacheKeys: function () { return cache.map(function (e) { return e.key; }); }, waiting: function () { return waiting.map(function (j) { return { text: j.text, prefetch: j.prefetch }; }); }, running: function () { return running; }, done: function () { return { parents: Array.from(new Set(Array.from(done.keys()).map(parentKey))).length, keys: Array.from(done.keys()), bytes: doneBytes, maxEntries: DONE_MAX, maxBytes: DONE_BYTES }; }, P: P },
     /* A packaged voice (bundled build) counts as stored: the first-use recommendation auto-selects it instead of offering a download that no longer exists. */ piperStored: function (v) { return v && v.piperId ? (isPackaged(v.piperId) ? Promise.resolve(true) : UI.stored(v.piperId)) : Promise.resolve(false); },
-    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; killPending(); abortRunning(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") quiet(ctx.resume()); ev("cancel"); },
+    cancel: function (opt) { waitStop(); native.cancel(); awaitingGet = false; pendingPf = null; if (opt && opt.keep && lastVoice && lastVoice.piperId) keepWindow(opt.keep); else { cache = []; killPending(); dropWork(); } gen++; if (cur && cur.src) { try { cur.src.onended = null; cur.src.stop(); } catch (e) {} } cur = null; paused = false; if (ctx && ctx.state === "suspended") quiet(ctx.resume()); ev("cancel"); },
     /* Live rate for the current Piper sentence: only the playback speed of the source changes (the audio and the cache are rate-independent). Returns false when there is no current Piper utterance or playback is paused, so the engine falls back to its existing restart. */
     setLiveRate: function (rate) { if (!cur || paused || !cur.u || !cur.u.voice || !cur.u.voice.piperId) return false; var r = Number(rate); if (!(r > 0)) return false; cur.u.rate = r; if (cur.src) { try { cur.src.playbackRate.value = r; } catch (e) { return false; } } P.pf.liveRate = (P.pf.liveRate || 0) + 1; return true; },
     pause: function () { native.pause(); if (cur) { paused = true; if (ctx) quiet(ctx.suspend()); ev("pause"); } },
