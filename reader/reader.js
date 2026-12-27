@@ -376,7 +376,7 @@ async function extractPdfText(file, token, onPartial) {
          so a mixed document shows its first pages at once instead of waiting for the scan behind them. */
       soFar();
       ocrPages++;
-      progressEl.textContent = "Recognising text on page " + pageNum + " of " + pdf.numPages + " (scanned page, done on this device)…";
+      setStatusText("Recognising text on page " + pageNum + " of " + pdf.numPages + " (scanned page, done on this device)…");
       if (token === loadToken) cancelOcrBtn.hidden = false; // a superseded load must not re-show it
       const worker = await getOcrWorker();
       if (token !== loadToken) throw new Error("cancelled");
@@ -640,7 +640,10 @@ function shortName(name, max = 20) {
   const keep = max - ext.length - 1; const head = Math.ceil(keep * 0.6), tail = keep - head;
   return name.slice(0, head) + "\u2026" + (tail > 0 ? name.slice(name.length - ext.length - tail, name.length - ext.length) : "") + ext;
 }
-function setFileStatus(full, shortText) { progressEl.textContent = shortText; progressEl.title = full; }
+/* A speech error stands on the status line until the user acts on it: Play, Stop or a new document.
+   Routine progress, recognition lines and file status must not paint over the reason it stopped. */
+function setStatusText(msg, title) { if (lastSpeechError) return; progressEl.textContent = msg; if (title !== undefined) progressEl.title = title; }
+function setFileStatus(full, shortText) { setStatusText(shortText, full); }
 
 function updateProgress(st) {
   // Transport state sync: one toggle, Stop only when something can stop.
@@ -661,7 +664,7 @@ function updateProgress(st) {
   if (stopBtn) stopBtn.disabled = st.state === "idle" && !userWantsPlayback;
   if (controls) controls.dataset.state = st.state;
   progressEl.removeAttribute("title");
-  if (st.state === "idle" && lastSpeechError) {
+  if (lastSpeechError) {
     setCollapsed(false); // the status line is hidden while collapsed: show the error
     progressEl.textContent = lastSpeechError === "piper-failed"
       ? (lastSpeechMessage ? "Piper stopped: " + lastSpeechMessage + ". Pick a voice to continue." : "Piper stopped (see the Piper note under Voice).")
@@ -803,7 +806,7 @@ cancelOcrBtn.addEventListener("click", async () => {
   cancelOcrBtn.hidden = true;
   await stopOcr();
   resetDocument();
-  progressEl.textContent = "Text recognition cancelled.";
+  setStatusText("Text recognition cancelled.");
 });
 
 // Initial language for a newly loaded document: detected from its text
@@ -889,7 +892,7 @@ async function handleFile(file) {
     if (!sentences.length) {
       resetDocument();
       setCollapsed(false);
-      progressEl.textContent = "No readable text found in this file.";
+      setStatusText("No readable text found in this file.");
       return;
     }
     applyDetectedLanguage(sentences.join(" "), file.name);
@@ -900,6 +903,8 @@ async function handleFile(file) {
     engine.load(sentences, startAt);
     setTransportEnabled(true);
     updateProgress(engine.getState());
+    /* A new document is the user moving on: a speech error that stopped the previous one no longer applies. */
+    lastSpeechError = null; lastSpeechMessage = null;
     const tailMsg = startAt > 0 ? `resumed at ${startAt + 1} of ${sentences.length}. Press Play.` : `${sentences.length} sentences. Press Play.`;
     setFileStatus(`Loaded ${file.name}: ${tailMsg}`, `Loaded ${shortName(file.name)}: ${tailMsg}`);
     try { window.dispatchEvent(new CustomEvent("ra-doc-loaded")); } catch (e) {}
@@ -912,7 +917,7 @@ async function handleFile(file) {
     await stopOcr();
     resetDocument();
     setCollapsed(false);
-    progressEl.textContent = "Could not read that file: " + e.message;
+    setStatusText("Could not read that file: " + e.message);
   }
 }
 
