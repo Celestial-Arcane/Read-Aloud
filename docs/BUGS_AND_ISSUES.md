@@ -19,6 +19,8 @@ Fixed in Cycle 4 (2026-11-25, found by a full autonomous code review; shipped in
 Open (noted 2026-12-25, not started):
 - The last synthesized piece of each chunk is the only unguarded break in the audio chain. piper/shim.js splitClause cuts every utterance at 45 characters, preferring a comma, semicolon, colon or spaced dash, then a conjunction, then the last space that does not leave a determiner, preposition or auxiliary - every cut except the final remainder, which is pushed as whatever is left. So a chunk can still end its last piece on a bare word. Guarding that remainder inside splitClause, by choosing a shorter last piece rather than pushing the rest, is a separate lever from the 260-character chunk cut and may make some of the chunk-level work unnecessary. Cost to check first: one more synthesis call per affected chunk, and a shorter piece changes the prefetch pattern.
 
+Closed, not a defect (2026-12-26): a residual of about 2.3 s on the first Play of a second document was seen once on the test machine with the keep-worker build. It did not reproduce on an independent harness with the same build, on text or on PDF: three documents in one session, one worker throughout, no load message after the first, and the second document within 0.31 s of the third on press-to-audio and 0.14 s on synthesis. The test machine cannot hold a voice and a document together for the instrumented run, so its numbers there are not reliable for this question. Nothing to chase.
+
 Open (from audit 2026-11-25):
 - B8 (low) Keyboard/a11y gaps on sentence spans and control bar. Closed in Cycle 3: sentences focusable with button role and Enter/Space seek; control bar toolbar role + aria-live progress. Verified in Chromium 160 and Brave 1.78.102 e2e.
 
