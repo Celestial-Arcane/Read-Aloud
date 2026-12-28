@@ -1,3 +1,9 @@
+## 1.0.67 (2026-12-28) - A voice failure is not wiped off the screen when a scan finishes
+
+- Reader: 1.0.65 stopped routine text from painting over the reason a voice had stopped, but the block that finishes loading a document still cleared it, and that block also runs when a scan of the same document completes. So the reason appeared, held through every page being recognised, and then vanished about half a second after the last page arrived, replaced by "Loaded ... Press Play". The reason now stays on the status line until you press Play with a working voice, press Stop, or open a different document.
+- Tests: with the failure injected on the first utterance of a scanned document, and later calls passed through, the notice was still on the status line two seconds and seven seconds after the scan finished at 110 sentences, and still there 66 seconds later in one run. It cleared on Play with a working voice, and on opening a different document. No console errors, sentence counts unchanged, and reopening is unaffected: a text document resumed at 2 of 3 and the scan at 3 of 110, with no notice on the way back in.
+- Limit: the failure is injected at the speech layer rather than by a genuinely broken voice, so this proves how the reader responds to a failure, not Piper's ability to fail.
+
 ## 1.0.66 (2026-12-27) - A second document does not start the voice again
 
 - Reader: opening a different document used to throw away the speech worker, so every document after the first started from a cold worker. The worker and the model already loaded in it now survive a document change: one worker serves the session instead of one per document, the model is loaded once and not again, and the first sound of later documents comes about two seconds sooner. It is still released when the tab closes and when a different Piper voice is chosen.
