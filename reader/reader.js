@@ -857,6 +857,13 @@ async function handleFile(file) {
   }
   showFileMsg("", "");
   fileNote = "";
+  /* A speech error belongs to the document it stopped, and only opening a different document clears it.
+     The decision is made here, at the start of the load, from the file key: the load-completion block below
+     also runs at the end of a scan of the SAME document (that is how a scan is handed over), and clearing
+     there wiped the notice about half a second after the last page arrived - the exact case v1.0.65 was
+     written for. Play and Stop still clear it, as before. */
+  const incomingFileKey = RAStore.fileKey(file.name, file.size);
+  if (incomingFileKey !== currentFileKey) { lastSpeechError = null; lastSpeechMessage = null; }
   const token = ++loadToken;
   cancelOcrBtn.hidden = true; // a replaced scan load must not leave its Cancel button on screen; OCR shows it again when it starts
   await stopOcr();
@@ -903,8 +910,9 @@ async function handleFile(file) {
     engine.load(sentences, startAt);
     setTransportEnabled(true);
     updateProgress(engine.getState());
-    /* A new document is the user moving on: a speech error that stopped the previous one no longer applies. */
-    lastSpeechError = null; lastSpeechMessage = null;
+    /* A new document is the user moving on: a speech error that stopped the previous one no longer applies.
+       That decision was made at the start of this load by comparing file keys (see handleFile); it is NOT
+       made here, because this block also runs when the same document finishes a scan. */
     const tailMsg = startAt > 0 ? `resumed at ${startAt + 1} of ${sentences.length}. Press Play.` : `${sentences.length} sentences. Press Play.`;
     setFileStatus(`Loaded ${file.name}: ${tailMsg}`, `Loaded ${shortName(file.name)}: ${tailMsg}`);
     try { window.dispatchEvent(new CustomEvent("ra-doc-loaded")); } catch (e) {}
