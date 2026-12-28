@@ -870,6 +870,14 @@ async function handleFile(file) {
   // Drop the previous document before parsing the new file, so Play pressed
   // while the file is still loading can never replay the old document.
   resetDocument();
+  /* The key is claimed here, after resetDocument cleared it, so BOTH load branches below have it: the early
+     return taken when reading already started during a scan never reached the assignment in the full-load
+     path, so nothing was ever saved for such a document and reopening it started at the first sentence.
+     The stored position is read here too, before extraction, so the resume value is fixed before any of this
+     load's own saves can happen: a position saved mid-scan then serves only a later reopen, and "resumed"
+     keeps meaning resumed from a previous session. */
+  currentFileKey = incomingFileKey;
+  const resumeFrom = await new Promise((r) => RAStore.loadPosition(currentFileKey, r));
   setFileStatus("Loading " + file.name + "…", "Loading " + shortName(file.name) + "…");
   controls.hidden = false;
   try {
@@ -904,8 +912,7 @@ async function handleFile(file) {
     }
     applyDetectedLanguage(sentences.join(" "), file.name);
     renderSentences();
-    currentFileKey = RAStore.fileKey(file.name, file.size);
-    const savedIdx = await new Promise((r) => RAStore.loadPosition(currentFileKey, r));
+    const savedIdx = resumeFrom;
     const startAt = savedIdx && savedIdx > 0 && savedIdx < sentences.length ? savedIdx : 0;
     engine.load(sentences, startAt);
     setTransportEnabled(true);
@@ -1121,7 +1128,17 @@ function togglePlayback() {
 // Every play/pause/resume request goes through here, the Space key included, so the record of what
 // the user asked for stays true whichever control they used.
 document.getElementById("play-toggle").addEventListener("click", togglePlayback);
-function stopPlayback() { lastSpeechError = null; userWantsPlayback = false; engine.stop(); updateProgress(engine.getState()); }
+function stopPlayback() {
+  /* Stop saves where the user stopped. engine.stop() sets its index to 0, so the position is read first, and
+     it is the sentence index rather than the queue index: a sentence past the chunk cap is queued as several
+     parts, and a queue index can point past the end of the sentence list. Stop while already idle saves
+     nothing, so it cannot wipe a stored position. */
+  const stNow = engine.getState();
+  const stopAt = typeof stNow.sentenceIndex === "number" ? stNow.sentenceIndex : stNow.index;
+  lastSpeechError = null; userWantsPlayback = false; engine.stop();
+  if (stNow.state !== "idle" && currentFileKey && sentences.length && typeof stopAt === "number") { lastPosSave = Date.now(); RAStore.savePosition(currentFileKey, stopAt); }
+  updateProgress(engine.getState());
+}
 document.getElementById("stop").addEventListener("click", stopPlayback);
 // Compact layout: icon-only transport buttons keep their names for screen readers;
 // the Settings button shows or hides the language/speed/pitch/voice rows.
@@ -1204,7 +1221,7 @@ RAStore.loadSettings((s) => {
 engine.on("state", (st) => {
   updateProgress(st);
   // Pausing saves the exact sentence now (the 1.5 s throttle would keep an older one).
-  if (st.state === "paused" && currentFileKey && sentences.length) { lastPosSave = Date.now(); RAStore.savePosition(currentFileKey, st.index); }
+  if (st.state === "paused" && currentFileKey && sentences.length) { lastPosSave = Date.now(); RAStore.savePosition(currentFileKey, typeof st.sentenceIndex === "number" ? st.sentenceIndex : st.index); }
 });
 engine.on("progress", updateProgress);
 engine.on("end", (st) => {
