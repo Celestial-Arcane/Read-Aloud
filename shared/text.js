@@ -1353,6 +1353,106 @@
     return out;
   }
 
+  /* Recognised pages carry no line positions, so the strip that removes running heads and page numbers from
+     a text-layer page cannot see them. On a scan the same furniture is still identifiable by where it sits and
+     by coming back page after page with only the digits changing. The rules, in order:
+       1. only the first two and the last two lines of a page are ever candidates;
+       2. a candidate must be short - at most 60% of that page's median non-empty line length;
+       3. a candidate at the very top or very bottom must sit next to a normal-length line, so a page whose
+          opening line is short because the whole page is short (dialogue, a list) is not read as a header;
+       4. the same shape, digits replaced by #, must come back in the same position on at least half the pages,
+          and never on fewer than three.
+     Anything that fails one of those is kept. A page's first body line is only ever at risk if it is short,
+     sits above a normal-length line, and comes back at the top of half the pages - which is what a running
+     head looks like. Returns the dropped lines so the caller can count them. */
+  function stripOcrFurniture(pageTexts) {
+    if (!pageTexts || pageTexts.length < 3) return [];
+    var lines = pageTexts.map(function (t) { return String(t == null ? "" : t).split("\n"); });
+    var median = lines.map(function (ls) {
+      var v = ls.map(function (l) { return l.trim().length; }).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
+      return v.length ? v[Math.floor(v.length / 2)] : 0;
+    });
+    /* Hard normalisation, then exact equality: digits to #, bidi marks removed, punctuation and separators to a
+       single space, whitespace collapsed, case folded. It exists so that a footer recognised with one slash short
+       still matches, and it is deliberately not a similarity test: on a document whose body text repeats, two body
+       lines score 1.000 against each other, so any threshold loose enough to merge furniture would also merge body
+       text. What protects the text is position, length and coverage; the shape test only decides whether two
+       candidates are the same line. */
+    var shape = function (s) {
+      return String(s).trim().toLowerCase()
+        .replace(/[\u200e\u200f\u061c\u202a-\u202e]/g, "")
+        .replace(/\d+/g, "#")
+        .replace(/[^\w\u0600-\u06FF#]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    };
+    /* Never strip a line that carries body text. A running head the recogniser fused into the page's first
+       sentence comes back as one line, and losing that sentence to catch the head would be the worst trade here.
+       A frame line is a handful of words - a head, a date, a URL, a page number - while a fused line is a whole
+       sentence, so a candidate longer than MAX_FRAME_WORDS words is treated as body and left alone, head and all. */
+    var MAX_FRAME_WORDS = 8;
+    var looksLikeBody = function (t) { return t.split(/\s+/).filter(Boolean).length > MAX_FRAME_WORDS; };
+    var isShort = function (p, i) { var t = lines[p][i]; return !!t && t.trim().length > 0 && median[p] > 0 && t.trim().length <= median[p] * 0.6; };
+    /* The page must carry normal text of its own, so a short line at its edge is read as furniture and not as the
+       whole page being short. Testing the page rather than the line next to it matters on real pages: the last
+       body line before a footer is often short, and requiring it to be long kept every footer. */
+    var pageHasBody = function (p, i) {
+      var t = lines[p][i] ? lines[p][i].trim().length : 0;
+      for (var j = 0; j < lines[p].length; j++) { if (j === i) continue; var l = lines[p][j]; if (l && l.trim().length >= Math.max(2 * t, t + 20)) return true; }
+      return false;
+    };
+    /* Positions are taken over the NON-EMPTY lines: a page's recognised text usually ends with a newline or a
+       blank line, and counting raw indices would put the last two positions on blank lines and leave the footer
+       at the bottom of the page untouched. */
+    var positions = function (ls) {
+      var idx = [];
+      for (var i = 0; i < ls.length; i++) if (ls[i] && ls[i].trim()) idx.push(i);
+      var out = [];
+      [idx[0], idx[1], idx[idx.length - 2], idx[idx.length - 1]].forEach(function (i) { if (typeof i === "number" && out.indexOf(i) < 0) out.push(i); });
+      return out;
+    };
+    /* A page's frame appears once per page. A body line that repeats, repeats inside the page as well, so a
+       candidate that also occurs elsewhere on its own page is body text and is left alone. This is local and needs
+       no threshold, and it is what stops a repeated last body line being read as a footer. */
+    var appearsOnceOnPage = function (p, i, k) {
+      for (var j = 0; j < lines[p].length; j++) {
+        if (j === i) continue;
+        var l = lines[p][j];
+        if (l && l.trim() && shape(l) === k) return false;
+      }
+      return true;
+    };
+    var cands = lines.map(function (ls, p) {
+      return positions(ls).map(function (i) {
+        if (looksLikeBody((ls[i] || "").trim())) return null;
+        if (!isShort(p, i)) return null;
+        if (!pageHasBody(p, i)) return null;
+        var k = shape(ls[i]);
+        if (!appearsOnceOnPage(p, i, k)) return null;
+        return { i: i, k: k };
+      }).filter(Boolean);
+    });
+    var counts = {};
+    cands.forEach(function (list) { list.forEach(function (c) { counts[c.k] = (counts[c.k] || 0) + 1; }); });
+    var threshold = Math.max(3, Math.ceil(pageTexts.length / 2));
+    var dropped = [];
+    cands.forEach(function (list, p) {
+      list.forEach(function (c) {
+        if (counts[c.k] < threshold) return;
+        dropped.push(lines[p][c.i].trim());
+        lines[p][c.i] = null;
+      });
+    });
+    if (dropped.length) {
+      for (var q = 0; q < lines.length; q++) {
+        if (lines[q].indexOf(null) < 0) continue;
+        pageTexts[q] = lines[q].filter(function (l) { return l !== null; }).join("\n");
+      }
+    }
+    return dropped;
+  }
+
+
   return {
     detectLanguage: detectLanguage,
     detectLanguageConfidence: detectLanguageConfidence,
@@ -1363,6 +1463,7 @@
     fixLamAlefOrder: fixLamAlefOrder,
     continuesAcrossPages: continuesAcrossPages,
     stripRunningFurniture: stripRunningFurniture,
+    stripOcrFurniture: stripOcrFurniture,
     furnitureKey: furnitureKey,
     isPageNumber: isPageNumber,
     foldMarks: foldMarks,
