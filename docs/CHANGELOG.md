@@ -1,3 +1,10 @@
+## 1.0.72 (2026-12-30) - The reading text is one Tab stop, not one per sentence
+
+- Reader: every sentence span carried tabindex 0, so a 532-sentence document was 532 Tab stops between the player and anything after it. The spans now form a roving tabindex group: exactly one carries tabindex 0, the sentence focus is on or the first one, and the rest carry -1. Tab reaches the text once, Up and Down arrows move between sentences with focus following, and Home and End jump to the first and last sentence. Left and Right still skip a sentence during playback, unchanged.
+- Reader: this changes how the text is walked rather than removing anything: Tab reaches the text once, Up and Down move through it, Home and End go to the ends. Walking the text with Tab, sentence by sentence, is gone on purpose.
+- Tests: same 532-sentence document, same session, at 320, 600 and 1024 px. Tab stops 543 before and 12 after at every width. The 11 controls outside the text are identical before and after, element by element: nothing removed, nothing added. Arrow keys move focus 0 to 1 to 2 to 3. No page errors on load, render, Space on a focused sentence, arrow movement or Escape.
+- Limits: the text is one stop wherever sentences are rendered; a document with no sentence breaks is a single span and was already one stop. Playback audio was not re-tested in this harness, which has no voice installed.
+
 ## 1.0.71 (2026-12-30) - Scanned pages stop reading their own frame aloud
 
 - Reader: on a recognised (scanned) page the running head and the footer were spoken as if they were prose, because a page read from an image carries none of the page marks the text-layer path uses. The first two and last two non-empty lines of each page are now candidates, and a line is removed only when it is short against that page's own median line length, the page carries normal-length text of its own, the same line sits in the same position on at least half the pages and never fewer than three, it is not more than eight words, and the same line does not appear anywhere else on its own page. A document of fewer than three pages is never stripped.
