@@ -441,6 +441,20 @@ async function extractPdfText(file, token, onPartial) {
   if (ocrPages) soFar();
   cancelOcrBtn.hidden = true;
   await stopOcr();
+  /* A recognised page carries no line positions, so the strip that removes running heads and page numbers from
+     a text-layer page cannot see them. The same furniture is still identifiable on a scan by where it sits and
+     by coming back page after page with only the digits changing, so the recognised pages go through their own
+     pass here, before the pages are joined. It never runs on fewer than three pages. */
+  let furniture = [];
+  if (ocrPages) {
+    const ocrSegs = segments.filter((sg) => sg.ocr);
+    const pageTexts = ocrSegs.map((sg) => sg.text);
+    furniture = RAText.stripOcrFurniture ? RAText.stripOcrFurniture(pageTexts) : [];
+    if (furniture.length) ocrSegs.forEach((sg, i) => { sg.text = pageTexts[i]; });
+    if (furniture.length && typeof console !== "undefined" && console.debug) {
+      console.debug("ReadAloud: " + furniture.length + " running-head/footer line(s) removed from " + ocrPages + " recognised page(s): " + furniture.join(" | "));
+    }
+  }
   const joined = segments.map((sg) => sg.ocr ? sg.text : RAText.fixVisualOrderRtl(sg.text)).join("\n");
   lastOcrPages = ocrPages;
   // One debug line per file when the repair fired: the count only, never the individual substitutions.
