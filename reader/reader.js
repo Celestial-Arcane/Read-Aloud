@@ -35,6 +35,19 @@ const voiceDropdown = VoiceDropdown.attach(voiceSelect, {
 
 let sentences = [];
 let sentenceEls = [];
+/* Roving tabindex over the sentence spans. With every span at tabindex 0 a 400-sentence document was 400
+   Tab stops before the player controls, so a keyboard user could not reach anything past the text. Exactly one
+   span carries tabindex 0 - the one focus is on, or the first - and the rest carry -1, which keeps them
+   reachable with the arrow keys and out of the Tab sequence. Nothing else changes tab order. */
+let rovingIndex = 0;
+function setRoving(i, focus) {
+  if (!sentenceEls.length) { rovingIndex = 0; return; }
+  const n = Math.max(0, Math.min(sentenceEls.length - 1, i));
+  sentenceEls.forEach((el, j) => { if (el) el.tabIndex = j === n ? 0 : -1; });
+  rovingIndex = n;
+  if (focus && sentenceEls[n]) sentenceEls[n].focus();
+}
+function syncRoving() { if (sentenceEls.length) setRoving(Math.min(rovingIndex, sentenceEls.length - 1), false); }
 let lastSpeechError = null;
 let lastSpeechMessage = null; // the cause the failing path itself reported (Piper carries one)
 let savedVoiceURI = null;
@@ -540,7 +553,7 @@ function makeSentenceSpan(s, i) {
   span.className = s.length > 8000 ? "sentence long" : "sentence";
   span.setAttribute("dir", "auto"); // each sentence picks its own direction from its first strong character, so the speaking bar (:dir() in reader.css) sits on the side the sentence starts, even in mixed-script documents
   span.textContent = s; // the gap between sentences is a text node between the spans (below), so it sits on the article side, not inside an isolated span
-  span.tabIndex = 0;
+  span.tabIndex = -1; // set to 0 for the one roving stop by syncRoving()
   span.setAttribute("role", "button");
   span.setAttribute("aria-label", "Read from sentence " + (i + 1));
   span.addEventListener("click", () => {
@@ -552,10 +565,21 @@ function makeSentenceSpan(s, i) {
     ev.preventDefault();
     readFromWord(i, off);
   });
+  span.addEventListener("focus", () => { if (rovingIndex !== i) setRoving(i, false); });
   span.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
       ev.preventDefault();
       if (playbackAllowed()) playFullFrom(i);
+      return;
+    }
+    /* Arrow keys inside the text move between sentences. Up and Down are used rather than Left and Right because
+       Left and Right already skip a sentence during playback, and that shortcut stays where it was. */
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const last = sentenceEls.length - 1;
+      const to = ev.key === "Home" ? 0 : ev.key === "End" ? last : ev.key === "ArrowDown" ? i + 1 : i - 1;
+      setRoving(to, true);
     }
   });
   return span;
@@ -565,6 +589,7 @@ function renderSentences() {
   textView.setAttribute("dir", documentDirection(sentences));
   sentenceEls = sentences.map((s, i) => makeSentenceSpan(s, i));
   sentenceEls.forEach((el, i) => { if (i > 0) textView.appendChild(document.createTextNode(" ")); textView.appendChild(el); });
+  syncRoving();
 }
 /* Add the sentences recognised since the last render to the end of the page, without rebuilding what is
    already there: the text grows under the reader instead of jumping back to the top. */
@@ -576,6 +601,7 @@ function appendSentences(from) {
     sentenceEls.push(span);
   }
   textView.setAttribute("dir", documentDirection(sentences));
+  syncRoving();
 }
 
 /* ---------- Read from the right-clicked word ---------- */
