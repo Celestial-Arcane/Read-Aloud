@@ -1,3 +1,8 @@
+## 1.0.73 (2026-12-31) - Space pauses from the text, Enter plays from the sentence
+
+- Reader: a focused sentence caught Space and played from itself, so with the text now one Tab stop the first Space after tabbing in restarted the sentence instead of pausing. Space on a sentence now toggles pause and resume like it does everywhere else in the reader; Enter plays from that sentence; a click still plays from it. Up and Down keep moving focus between sentences and Left and Right keep skipping during playback, neither touching the playhead.
+- Tests: same build, 532-sentence document, key events on a focused sentence. Space reaches the transport toggle once and not twice, Enter plays from the focused sentence, a click plays from the clicked sentence, two ArrowDown presses moved focus from sentence 5 to 7 with no play or pause call, and Left and Right are unchanged. The harness has no voice installed, so what was checked is which action each key reaches rather than sound.
+
 ## 1.0.72 (2026-12-30) - The reading text is one Tab stop, not one per sentence
 
 - Reader: every sentence span carried tabindex 0, so a 532-sentence document was 532 Tab stops between the player and anything after it. The spans now form a roving tabindex group: exactly one carries tabindex 0, the sentence focus is on or the first one, and the rest carry -1. Tab reaches the text once, Up and Down arrows move between sentences with focus following, and Home and End jump to the first and last sentence. Left and Right still skip a sentence during playback, unchanged.
