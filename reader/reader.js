@@ -567,9 +567,19 @@ function makeSentenceSpan(s, i) {
   });
   span.addEventListener("focus", () => { if (rovingIndex !== i) setRoving(i, false); });
   span.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
+    /* Enter plays from this sentence; Space toggles pause and resume like it does everywhere else in the reader.
+       Space used to play from the sentence here, which was harmless while reaching a sentence took hundreds of
+       Tab presses and is not harmless now that one Tab lands in the text: the first Space after tabbing in
+       restarted the sentence instead of pausing. preventDefault also stops the document handler from toggling a
+       second time, because it returns early on a handled event. */
+    if (ev.key === "Enter") {
       ev.preventDefault();
       if (playbackAllowed()) playFullFrom(i);
+      return;
+    }
+    if (ev.key === " " || ev.key === "Spacebar") {
+      ev.preventDefault();
+      togglePlayback();
       return;
     }
     /* Arrow keys inside the text move between sentences. Up and Down are used rather than Left and Right because
