@@ -40,6 +40,9 @@ let sentenceEls = [];
    span carries tabindex 0 - the one focus is on, or the first - and the rest carry -1, which keeps them
    reachable with the arrow keys and out of the Tab sequence. Nothing else changes tab order. */
 let rovingIndex = 0;
+/* Set when the user moves focus inside the text with the arrow keys: the focus ring then stays where
+   they put it, and the audio stops pulling it along until the next play, pause or stop. */
+let focusPinned = false;
 function setRoving(i, focus) {
   if (!sentenceEls.length) { rovingIndex = 0; return; }
   const n = Math.max(0, Math.min(sentenceEls.length - 1, i));
@@ -595,6 +598,7 @@ function makeSentenceSpan(s, i) {
       ev.stopPropagation();
       const last = sentenceEls.length - 1;
       const to = ev.key === "Home" ? 0 : ev.key === "End" ? last : ev.key === "ArrowDown" ? i + 1 : i - 1;
+      focusPinned = true;
       setRoving(to, true);
     }
   });
@@ -648,6 +652,7 @@ function clearMark() {
 }
 
 function playFullFrom(i) {
+  focusPinned = false;
   if (truncatedAt >= 0) { truncatedAt = -1; clearMark(); engine.load(sentences, i); }
   /* Reading from a sentence - by click, by Enter/Space on it, or from the word menu - is the user
      asking to be read to, exactly like Play: record it, so text that arrives later carries on. */
@@ -746,6 +751,15 @@ function updateProgress(st) {
     el.classList.toggle("speaking", st.state !== "idle" && i === hi);
     el.classList.toggle("done", st.state !== "idle" && i < hi);
   });
+  /* The roving tab stop follows the audio while it plays: the focus ring has to sit on the sentence
+     being heard, or a Space after tabbing into the text pauses a sentence the user is not looking at.
+     Focus is only pulled when it is already inside the text, so starting playback never steals focus
+     from a control, and never once the user has arrowed somewhere else on purpose. The move does not
+     scroll: the centring below does. */
+  if (st.state === "speaking" && !focusPinned && sentenceEls[hi] && rovingIndex !== hi && textView.contains(document.activeElement)) {
+    setRoving(hi, false);
+    sentenceEls[hi].focus({ preventScroll: true });
+  }
   if (st.state !== "idle" && sentenceEls[hi]) {
     // Centre the active sentence in the space BELOW the sticky player (its height changes
     // with the Settings panel), instead of the whole viewport, so it is never hidden under it.
@@ -1171,6 +1185,7 @@ let userWantsPlayback = false;
 // Single stateful transport toggle (Play / Pause / Resume in one button).
 // Mode, label and icon are synced from engine state in updateProgress().
 function togglePlayback() {
+  focusPinned = false; // an explicit play/pause request means "read me what is playing", so focus follows again
   const stNow = engine.getState();
   if (stNow.state === "speaking") { userWantsPlayback = false; engine.pause(); return; }
   if (stNow.state === "paused") { if (playbackAllowed()) { userWantsPlayback = true; engine.resume(); } return; } // gated like old Play: unavailable voice blocks with the notice, never switches voice
@@ -1190,6 +1205,7 @@ function stopPlayback() {
      parts, and a queue index can point past the end of the sentence list. Stop while already idle saves
      nothing, so it cannot wipe a stored position. */
   const stNow = engine.getState();
+  focusPinned = false;
   const stopAt = typeof stNow.sentenceIndex === "number" ? stNow.sentenceIndex : stNow.index;
   lastSpeechError = null; userWantsPlayback = false; engine.stop();
   if (stNow.state !== "idle" && currentFileKey && sentences.length && typeof stopAt === "number") { lastPosSave = Date.now(); RAStore.savePosition(currentFileKey, stopAt); }
