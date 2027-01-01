@@ -459,13 +459,19 @@ async function extractPdfText(file, token, onPartial) {
      by coming back page after page with only the digits changing, so the recognised pages go through their own
      pass here, before the pages are joined. It never runs on fewer than three pages. */
   let furniture = [];
+  const fusedCuts = [];
   if (ocrPages) {
     const ocrSegs = segments.filter((sg) => sg.ocr);
     const pageTexts = ocrSegs.map((sg) => sg.text);
-    furniture = RAText.stripOcrFurniture ? RAText.stripOcrFurniture(pageTexts) : [];
-    if (furniture.length) ocrSegs.forEach((sg, i) => { sg.text = pageTexts[i]; });
+    furniture = RAText.stripOcrFurniture ? RAText.stripOcrFurniture(pageTexts, fusedCuts) : [];
+    if (furniture.length || fusedCuts.length) ocrSegs.forEach((sg, i) => { sg.text = pageTexts[i]; });
     if (furniture.length && typeof console !== "undefined" && console.debug) {
       console.debug("ReadAloud: " + furniture.length + " running-head/footer line(s) removed from " + ocrPages + " recognised page(s): " + furniture.join(" | "));
+    }
+    /* A head fused to the page's first sentence is cut off the front of that line, never dropped, so the line
+       itself stays. The log names what was cut and what was kept, one entry per page. */
+    if (fusedCuts.length && typeof console !== "undefined" && console.debug) {
+      console.debug("ReadAloud: " + fusedCuts.length + " running head(s) cut from a fused opening line, sentence kept: " + fusedCuts.join(" | "));
     }
   }
   const joined = segments.map((sg) => sg.ocr ? sg.text : RAText.fixVisualOrderRtl(sg.text)).join("\n");
