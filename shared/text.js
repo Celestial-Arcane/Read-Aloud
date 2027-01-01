@@ -1364,8 +1364,19 @@
           and never on fewer than three.
      Anything that fails one of those is kept. A page's first body line is only ever at risk if it is short,
      sits above a normal-length line, and comes back at the top of half the pages - which is what a running
-     head looks like. Returns the dropped lines so the caller can count them. */
-  function stripOcrFurniture(pageTexts) {
+     head looks like.
+     A head the recogniser fused to the page's first sentence is never dropped (MAX_FRAME_WORDS), because the
+     sentence would go with it. Where that same head has already been established as furniture by standing
+     alone at the top of at least half the pages, the head alone is cut off the front of the opening line and
+     the rest of the line is kept as recognised:
+       5. the cut needs the head's own evidence from other pages, happens only on a page whose own head was not
+          already removed, lands on a word boundary, leaves at least three words, and is skipped when what is
+          left would begin mid-sentence (a lowercase letter) - which a sentence fused behind a head never does.
+          A recognised line is no longer than the body lines around it, so a fused one can be short; the test
+          for a fused line is the established head at its front, not its length.
+     Returns the dropped lines so the caller can count them, and pushes one line per cut into cutLog when the
+     caller passes one. */
+  function stripOcrFurniture(pageTexts, cutLog) {
     if (!pageTexts || pageTexts.length < 3) return [];
     var lines = pageTexts.map(function (t) { return String(t == null ? "" : t).split("\n"); });
     var median = lines.map(function (ls) {
@@ -1435,6 +1446,19 @@
     var counts = {};
     cands.forEach(function (list) { list.forEach(function (c) { counts[c.k] = (counts[c.k] || 0) + 1; }); });
     var threshold = Math.max(3, Math.ceil(pageTexts.length / 2));
+    /* A fused head is only ever cut on the strength of the same head standing alone at the top of other pages,
+       so that evidence is counted by position: a line that only ever comes back at the foot of a page is a
+       footer, and is never cut from the front of a page's opening line. */
+    var topTwo = function (ls) {
+      var idx = [];
+      for (var i = 0; i < ls.length && idx.length < 2; i++) if (ls[i] && ls[i].trim()) idx.push(i);
+      return idx;
+    };
+    var topCounts = {};
+    cands.forEach(function (list, p) {
+      var top = topTwo(lines[p]);
+      list.forEach(function (c) { if (top.indexOf(c.i) >= 0) topCounts[c.k] = (topCounts[c.k] || 0) + 1; });
+    });
     var dropped = [];
     cands.forEach(function (list, p) {
       list.forEach(function (c) {
@@ -1443,9 +1467,45 @@
         lines[p][c.i] = null;
       });
     });
-    if (dropped.length) {
+    /* What is left after a cut must still read as the page's own sentence: if it would begin with a lowercase
+       letter, the "head" was in fact the opening words of that sentence, and the line is left alone. Letters
+       with no case (Arabic, digits, punctuation) pass, so a fused Arabic line is still cut. */
+    var startsMidSentence = function (s) {
+      var c = String(s).charAt(0);
+      if (!c) return true;
+      return c.toLowerCase() !== c.toUpperCase() && c === c.toLowerCase();
+    };
+    var cuts = 0;
+    var cutPages = {};
+    var log = cutLog && typeof cutLog.push === "function" ? cutLog : null;
+    lines.forEach(function (ls, p) {
+      var top = topTwo(ls);
+      if (!top.length) return;
+      var i = top[0];
+      /* Only a page whose own head is still there can be carrying a fused one. If a line above this one was
+         already removed, that was this page's head and it came off cleanly, so the opening line is body and is
+         left exactly as recognised. */
+      for (var j = 0; j < i; j++) if (ls[j] === null) return;
+      var raw = ls[i] == null ? "" : String(ls[i]).trim();
+      if (!raw) return;
+      var words = [], re = /\S+/g, m2;
+      while ((m2 = re.exec(raw))) words.push(m2.index + m2[0].length);
+      for (var k = words.length - 1; k >= 1; k--) {
+        var head = raw.slice(0, words[k - 1]);
+        var rest = raw.slice(words[k - 1]).trim();
+        if (!rest || rest.split(/\s+/).length < 3 || startsMidSentence(rest)) continue;
+        var key = shape(head);
+        if (!key || (topCounts[key] || 0) < threshold) continue;
+        ls[i] = rest;
+        cuts++;
+        cutPages[p] = true;
+        if (log) log.push(head + " -> kept: " + rest);
+        break;
+      }
+    });
+    if (dropped.length || cuts) {
       for (var q = 0; q < lines.length; q++) {
-        if (lines[q].indexOf(null) < 0) continue;
+        if (lines[q].indexOf(null) < 0 && !cutPages[q]) continue;
         pageTexts[q] = lines[q].filter(function (l) { return l !== null; }).join("\n");
       }
     }
