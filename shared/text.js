@@ -1467,6 +1467,24 @@
         lines[p][c.i] = null;
       });
     });
+    /* A head does not have to be short to be a head. On a page whose own lines are short the same head that is
+       furniture on every other page can fail the length test and stay, and the sentence splitter then joins it
+       to the first body line, so it is spoken as the start of that sentence. Where a page's opening line is
+       exactly a head already established at the top of at least half the pages, it is removed as furniture.
+       The test is equality with a known head, never shortness: a short genuine opening line that is not a
+       known head is left alone. */
+    lines.forEach(function (ls, p) {
+      var top = topTwo(ls);
+      if (!top.length) return;
+      var i = top[0];
+      for (var j = 0; j < i; j++) if (ls[j] === null) return;
+      var raw = ls[i] == null ? "" : String(ls[i]).trim();
+      if (!raw) return;
+      var key = shape(raw);
+      if (!key || (topCounts[key] || 0) < threshold) return;
+      dropped.push(raw);
+      ls[i] = null;
+    });
     /* What is left after a cut must still read as the page's own sentence: if it would begin with a lowercase
        letter, the "head" was in fact the opening words of that sentence, and the line is left alone. Letters
        with no case (Arabic, digits, punctuation) pass, so a fused Arabic line is still cut. */
