@@ -1391,9 +1391,16 @@
        candidates are the same line. */
     var shape = function (s) {
       return String(s).trim().toLowerCase()
+        /* Decompose first, then drop the combining marks, so a letter the recogniser returned with an accent
+           folds to the same shape as the plain letter: RÂJAH and RAJAH have to be the same running head, and
+           without this the accent became a word break and the two never matched. */
+        .normalize("NFD")
+        .replace(/\p{M}+/gu, "")
         .replace(/[\u200e\u200f\u061c\u202a-\u202e]/g, "")
         .replace(/\d+/g, "#")
-        .replace(/[^\w\u0600-\u06FF#]+/g, " ")
+        /* A letter is a letter in any script: a non-ASCII letter inside a word is part of the word, not a
+           break. ASCII punctuation and separators still become a single space. */
+        .replace(/[^\p{L}\p{N}_#]+/gu, " ")
         .replace(/\s+/g, " ")
         .trim();
     };
@@ -1485,13 +1492,16 @@
       dropped.push(raw);
       ls[i] = null;
     });
-    /* What is left after a cut must still read as the page's own sentence: if it would begin with a lowercase
-       letter, the "head" was in fact the opening words of that sentence, and the line is left alone. Letters
-       with no case (Arabic, digits, punctuation) pass, so a fused Arabic line is still cut. */
-    var startsMidSentence = function (s) {
+    /* What is left after a cut must still read as the page's own sentence, and the only cheap evidence of that
+       is a capital letter. A script with no case cannot show it: an Arabic line that merely begins with the
+       head's words looks exactly like an Arabic head fused to a sentence, so cutting there would take the first
+       words of body text on a guess. The cut therefore runs only where the rest of the line begins a sentence -
+       an upper-case letter, or a digit, which cannot be a continuation of the head. */
+    var startsSentence = function (s) {
       var c = String(s).charAt(0);
-      if (!c) return true;
-      return c.toLowerCase() !== c.toUpperCase() && c === c.toLowerCase();
+      if (!c) return false;
+      if (/[0-9]/.test(c)) return true;
+      return c.toLowerCase() !== c.toUpperCase() && c === c.toUpperCase();
     };
     var cuts = 0;
     var cutPages = {};
@@ -1511,7 +1521,7 @@
       for (var k = words.length - 1; k >= 1; k--) {
         var head = raw.slice(0, words[k - 1]);
         var rest = raw.slice(words[k - 1]).trim();
-        if (!rest || rest.split(/\s+/).length < 3 || startsMidSentence(rest)) continue;
+        if (!rest || rest.split(/\s+/).length < 3 || !startsSentence(rest)) continue;
         var key = shape(head);
         if (!key || (topCounts[key] || 0) < threshold) continue;
         ls[i] = rest;
